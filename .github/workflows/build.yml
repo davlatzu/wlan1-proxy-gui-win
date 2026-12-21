@@ -13,7 +13,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 8.0.x }
-      - run: dotnet publish wlan1-gui.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out
+      - shell: pwsh
+        run: |
+          dotnet publish wlan1-gui.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out | Tee-Object build.log
+          if ($LASTEXITCODE) { exit 1 }
+      - if: failure()
+        shell: pwsh
+        run: gh api repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments -f body="$((Select-String 'error' build.log | Select-Object -First 8 | ForEach-Object Line) -join "`n")"
+        env: { GH_TOKEN: '${{ github.token }}' }
       - uses: actions/upload-artifact@v4
         with: { name: wlan1-gui, path: out/wlan1-gui.exe }
       - if: startsWith(github.ref, 'refs/tags/')
