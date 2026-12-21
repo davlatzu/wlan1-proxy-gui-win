@@ -1,0 +1,102 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public record Info(Color State, string Text, Dictionary<string, string> Values, Dictionary<string, string> Saved, string Net);
+
+static class Core
+{
+    public const string Signal = "wlan1-proxy-gui-refresh";
+    // Лёгкий опрос: на роутер ничего устанавливать не нужно
+    public const string StatusScript = """
+        command -v wlan1 >/dev/null || { echo missing=1; exit; }
+        l=$(iw dev wlan1 link 2>/dev/null)
+        printf 'ssid=%b\n' "$(echo "$l" | sed -n 's/^[[:space:]]*SSID: //p')"
+        echo "net=$(cat /etc/wlan1/.last 2>/dev/null)"
+        for f in /etc/wlan1/*.conf; do [ -f "$f" ] && echo "p:$(basename "$f" .conf)=$(sed -n 's/^[[:space:]]*ssid=//p' "$f" | head -n1)"; done
+        echo "listen=$(netstat -tlnp 2>/dev/null | awk '/3proxy/{print $4}' | tr '\n' ' ')"
+        echo "signal=$(echo "$l" | sed -n 's/^[[:space:]]*signal: //p')"
+        echo "ip=$(ip -4 -o addr show dev wlan1 2>/dev/null | awk '{print $4}' | head -n1)"
+        kill -0 "$(cat /var/run/wlan1-wpa.pid 2>/dev/null)" 2>/dev/null && echo on=1
+        kill -0 "$(cat /var/run/wlan1-3proxy.pid 2>/dev/null)" 2>/dev/null && echo proxy=1
+        if curl -4 -s -o /dev/null -m 5 --interface wlan1 http://1.1.1.1 2>/dev/null; then
+          echo inet=1
+          e=$(curl -4 -sf -m 5 --interface wlan1 http://api.ipify.org || curl -4 -sf -m 5 --interface wlan1 http://ifconfig.me/ip)
+          echo "extip=$e"
+        fi
+        """;
+    // Имя сети задаёт чужая точка доступа: в командную строку идут только безопасные символы
+    public static string Clean(string t) => Regex.Replace(t.Replace("\n", ", "), @"[^\p{L}\p{Nd} ._:/,+=@#\[\]-]", "");
+
+    public static string Fill(Dictionary<string, string> values, string template, Func<string, string> clean) =>
+        Regex.Replace(template, @"\{(\w+)\}", m => values.TryGetValue(m.Groups[1].Value, out var v) ? clean(v) : m.Value);
+
+    // "адрес:порт ..." от 3proxy -> по строке на адрес роутера
+    static string Proxies(string listen) => string.Join("\n", listen.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(a => (Ip: a[..a.LastIndexOf(':')], Port: a[(a.LastIndexOf(':') + 1)..]))
+        .GroupBy(a => a.Ip).Select(g => $"{g.Key} → " + string.Join(", ", g.Select(a => a.Port).Distinct().OrderBy(x => x)
+            .Select(x => x == "10800" ? "SOCKS 10800" : x == "10801" ? "HTTP 10801" : "сеть " + x))));
+
+    public static async Task<Info> Status(Router router)
+    {
+        var v = (await router.Run(StatusScript)).Split('\n').Select(l => l.Split('=', 2)).Where(a => a.Length == 2)
+            .ToDictionary(a => a[0], a => a[1].Trim());
+        string Get(string k) => v.GetValueOrDefault(k, "");
+        var saved = v.Where(p => p.Key.StartsWith("p:")).ToDictionary(p => p.Key[2..], p => p.Value);
+        var ext = Regex.IsMatch(Get("extip"), @"^[0-9.]{7,15}$") ? Get("extip") : "не определён";
+        var proxies = Proxies(Get("listen"));
+        var values = new Dictionary<string, string> { ["ssid"] = Get("ssid"), ["signal"] = Get("signal"), ["ip"] = Get("ip"), ["extip"] = ext, ["router"] = router.Address, ["proxy"] = proxies };
+        var state = Color.Gray; string text;
+        if (Get("missing") == "1") { state = Color.Red; text = "На роутере не найден wlan1"; }
+        else if (Get("on") != "1") text = $"wlan1 выключен\nРоутер: {router.Address}";
+        else
+        {
+            state = Get("inet") == "1" && Get("proxy") == "1" ? Color.LimeGreen : Color.Gold;
+            text = $"{(Get("ssid") == "" ? "не подключено к сети" : Get("ssid"))} {Get("signal")}\nИнтернет: {(Get("inet") == "1" ? "есть" : "нет")}, прокси: {(Get("proxy") == "1" ? "работает" : "нет")}\nВнешний IP: {ext}\nIP wlan1: {Get("ip")}\nРоутер: {router.Address}{(proxies == "" ? "" : "\nПрокси:\n" + proxies)}";
+        }
+        var net = Get("on") == "1" && Get("ssid") != "" ? Get("net") : "";
+        return new Info(state, text, values, saved, net);
+    }
+
+    // строки: номер|сигнал|SSID|канал|ширина|защита|hex
+    public static async Task<List<string[]>> Scan(Router router) =>
+        (await router.Run("rm -f /tmp/wlan1-scan.list; wlan1 scan </dev/null >/dev/null 2>&1; cat /tmp/wlan1-scan.list", 90))
+            .Split('\n').Select(l => l.Split('|')).Where(a => a.Length == 7).ToList();
+
+    public static async Task<string> SaveProfile(Router router, Dictionary<string, string> saved, string ssid, string hex, string pass)
+    {
+        if (pass != "" && (pass.Length < 8 || pass.Length > 64 || pass.Contains('\n') || pass.Contains('\r')))
+            throw new Exception("Пароль WPA: 8–63 символа или 64 hex");
+        var name = saved.FirstOrDefault(p => p.Value == hex).Key;
+        if (name == null)
+        {
+            name = Regex.Replace(ssid, "[^A-Za-z0-9._-]", "_");
+            if (!name.Any(char.IsLetterOrDigit) || saved.ContainsKey(name)) name = "net-" + hex[..Math.Min(12, hex.Length)];
+        }
+        var psk = pass == "" ? "    key_mgmt=NONE" : $"    psk={(pass.Length == 64 ? pass : $"\"{pass}\"")}\n    key_mgmt=WPA-PSK";
+        await router.Run($"mkdir -p /etc/wlan1; umask 077; cat > /etc/wlan1/{name}.conf <<'WLAN1_END'\nnetwork={{\n    ssid={hex}\n{psk}\n}}\nWLAN1_END\n");
+        return name;
+    }
+
+    // null — оверлей отключён или Overlay.exe нет рядом
+    public static Process Overlay(Settings cfg, Dictionary<string, string> values, Color state, string title, string text, Dictionary<string, string> test = null)
+    {
+        var exe = Path.Combine(AppContext.BaseDirectory, "Overlay.exe");
+        if (!File.Exists(exe)) return test == null ? null : throw new Exception("Overlay.exe не найден рядом с программой");
+        if (test == null && !cfg.Overlay) return null;
+        string Safe(string t) => t.Replace("<", "‹").Replace(">", "›").Replace("\n", "<br>");
+        var p = new Dictionary<string, string>(test ?? cfg.OverlayParams);
+        p["title"] = p.TryGetValue("title", out var tt) ? Fill(values, tt, Safe) : Safe(title);
+        p["text"] = p.TryGetValue("text", out var tx) ? Fill(values, tx, Safe) : Safe(text);
+        p.TryAdd("corner", "bottom-right");
+        p.TryAdd("title-color", $"#{state.R:x2}{state.G:x2}{state.B:x2}");
+        if (test != null) { p["timeout"] = "40"; p.Remove("no-click-close"); p.Remove("keep-open"); }
+        var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
+        foreach (var (k, v) in p)
+        {
+            if (SettingsForm.Switches.Contains(k)) { if (v is "да" or "true" or "1") psi.ArgumentList.Add("--" + k); }
+            else { psi.ArgumentList.Add("--" + k); psi.ArgumentList.Add(v); }
+        }
+        return Process.Start(psi);
+    }
+}

@@ -14,7 +14,7 @@ class SettingsForm : Form
         ("debug","Подробный лог Overlay (да)"), ("config","INI-файл Overlay") };
     public static readonly string[] Switches = { "bold-title", "no-click-close", "keep-open", "steal-focus", "debug" };
 
-    public SettingsForm(Settings cfg)
+    public SettingsForm(Settings cfg, Action<Dictionary<string, string>> testOverlay)
     {
         Text = "wlan1 — настройки"; Width = 640; Height = 560; StartPosition = FormStartPosition.CenterScreen;
         var tabs = new TabControl { Dock = DockStyle.Fill };
@@ -40,15 +40,41 @@ class SettingsForm : Form
         var poll = Num(main, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
 
+        var test = Add(main, "", new Button { Text = "Проверить подключение", Height = 32 });
+        test.Click += async (_, _) =>
+        {
+            test.Enabled = false;
+            var draft = new Settings { User = user.Text, Password = pass.Text, Addresses = addr.Text, NoSave = true };
+            try { MessageBox.Show(await Router.Test(draft), "Проверка подключения"); }
+            catch (Exception e) { MessageBox.Show(e.Message); }
+            test.Enabled = true;
+        };
+
         var ov = Page("Оверлей");
         var on = Add(ov, "", new CheckBox { Text = "Использовать Overlay.exe", Checked = cfg.Overlay });
         var always = Add(ov, "", new CheckBox { Text = "Показывать и запускать команды при каждом опросе", Checked = cfg.OverlayAlways });
-        var grid = new DataGridView { Height = 340, AllowUserToAddRows = false, RowHeadersVisible = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
+        var grid = new DataGridView { Height = 300, AllowUserToAddRows = false, RowHeadersVisible = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
         grid.Columns.Add("k", "Параметр"); grid.Columns.Add("d", "Описание"); grid.Columns.Add("v", "Значение");
         grid.Columns[0].ReadOnly = grid.Columns[1].ReadOnly = true;
         grid.Columns[1].FillWeight = 180;
         foreach (var (k, t) in Flags) grid.Rows.Add(k, t, cfg.OverlayParams.GetValueOrDefault(k, ""));
-        Add(ov, "Пустое значение = по умолчанию", grid);
+        Add(ov, "Двойной клик по названию или описанию параметра возвращает значение по умолчанию", grid);
+        var defaults = new Settings().OverlayParams;
+        grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex > 1) return;
+            grid.EndEdit();
+            grid.Rows[e.RowIndex].Cells[2].Value = defaults.GetValueOrDefault((string)grid.Rows[e.RowIndex].Cells[0].Value, "");
+        };
+        Dictionary<string, string> Params()
+        {
+            grid.EndEdit();
+            return grid.Rows.Cast<DataGridViewRow>()
+                .Select(r => (K: (string)r.Cells[0].Value, V: (r.Cells[2].Value as string ?? "").Trim()))
+                .Where(p => p.V != "").ToDictionary(p => p.K, p => p.V);
+        }
+        var show = Add(ov, "", new Button { Text = "Проверить оверлей (40 секунд, закрывается кликом)", Height = 32 });
+        show.Click += (_, _) => testOverlay(Params());
 
         var cmd = Page("Команды");
         Add(cmd, "", new Label { AutoSize = true, Text = "Команда CMD для каждого состояния (пусто = ничего).\nПодстановки: {state} {ssid} {signal} {ip} {extip} {router} {proxy} {text}" });
@@ -56,18 +82,19 @@ class SettingsForm : Form
         foreach (var (k, t) in new[] { ("ok", "Интернет есть"), ("noinet", "Включено, но нет интернета или прокси"), ("off", "Выключено"), ("error", "Роутер недоступен") })
             boxes[k] = Add(cmd, t, new TextBox { Text = cfg.Commands.GetValueOrDefault(k, "") });
 
+        var help = Add(cmd, "Управление программой из CMD, BAT и других программ", new TextBox { Multiline = true, ReadOnly = true, Height = 220, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9), Text = Cli.Help.ReplaceLineEndings() });
+        var copy = Add(cmd, "", new Button { Text = "Копировать всю справку", Height = 30 });
+        copy.Click += (_, _) => Clipboard.SetText(help.Text);
+
         var save = new Button { Text = "Сохранить", Dock = DockStyle.Bottom, Height = 34, DialogResult = DialogResult.OK };
         Controls.Add(tabs); Controls.Add(save);
         FormClosing += (_, _) =>
         {
             if (DialogResult != DialogResult.OK) return;
-            grid.EndEdit();
             cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
             cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
             cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked;
-            cfg.OverlayParams = grid.Rows.Cast<DataGridViewRow>()
-                .Select(r => (K: (string)r.Cells[0].Value, V: (r.Cells[2].Value as string ?? "").Trim()))
-                .Where(p => p.V != "").ToDictionary(p => p.K, p => p.V);
+            cfg.OverlayParams = Params();
             cfg.Commands = boxes.ToDictionary(b => b.Key, b => b.Value.Text.Trim());
         };
     }

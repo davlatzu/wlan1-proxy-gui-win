@@ -9,6 +9,7 @@ public class Settings
     public string Password { get; set; } = "";
     public string Addresses { get; set; } = "192.168.1.1:22";
     public string HostKey { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] public bool NoSave { get; set; }
     public int PollSeconds { get; set; } = 60;
     public int RecentDays { get; set; } = 14;
     public Dictionary<string, DateTime> Recent { get; set; } = new();
@@ -27,6 +28,7 @@ public class Settings
     }
     public void Save()
     {
+        if (NoSave) return;
         File.WriteAllBytes(FilePath, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(this), null, DataProtectionScope.CurrentUser));
     }
 }
@@ -68,6 +70,25 @@ public sealed class Router : IDisposable
             }
         };
         try { c.Connect(); return c; } catch { c.Dispose(); throw; }
+    }
+
+    // Проверка каждого адреса по отдельности
+    public static async Task<string> Test(Settings s)
+    {
+        var lines = s.Addresses.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var results = await Task.WhenAll(lines.Select(l => Task.Run(() =>
+        {
+            var name = l.Split(' ')[0];
+            try
+            {
+                var time = System.Diagnostics.Stopwatch.StartNew();
+                using var c = new Router(s).Open(l);
+                var found = c.RunCommand("command -v wlan1").Result.Trim() != "";
+                return $"{name}: OK, {time.ElapsedMilliseconds} мс{(found ? "" : ", но wlan1 не найден")}";
+            }
+            catch (Exception e) { return $"{name}: ошибка — {e.Message}"; }
+        })));
+        return results.Length == 0 ? "Не задан ни один адрес" : string.Join("\n", results);
     }
 
     // Все адреса проверяются параллельно, берётся первый ответивший по порядку в списке

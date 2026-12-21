@@ -23,7 +23,7 @@ static class Desktop
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
 
     // Поднимает окно процесса над панелью задач (работает при любом масштабе экрана)
-    public static async void KeepAboveTaskbar(int pid)
+    public static async Task KeepAboveTaskbar(int pid)
     {
         for (int i = 0; i < 30; i++)
         {
