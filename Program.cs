@@ -64,6 +64,8 @@ class Tray : ApplicationContext
         return icons[color] = Icon.FromHandle(small.GetHicon());
     }
 
+    static string Hex(string ssid) => ssid == "" ? "" : Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(ssid)).ToLowerInvariant();
+
     void Set(Color color, string text)
     {
         details = text;
@@ -87,7 +89,11 @@ class Tray : ApplicationContext
         var limit = DateTime.Now.AddDays(-cfg.RecentDays);
         Sub("Недавние сети", cfg.Recent.Where(r => r.Value > limit && saved.ContainsKey(r.Key)).OrderByDescending(r => r.Value).Select(r => r.Key));
         Sub("Сохранённые сети", saved.Keys.OrderBy(k => k));
-        m.Items.Add("Сканировать эфир…", null, (_, _) => new ScanForm(Scan, Connect).Show());
+        m.Items.Add("Сканировать эфир…", null, (_, _) => new ScanForm(Scan, Connect, cfg.ScanCache, Hex(values.GetValueOrDefault("ssid", "")),
+            hex => cfg.History.Contains(hex) || cfg.Recent.Keys.Any(k => saved.GetValueOrDefault(k) == hex)).Show());
+        var notes = new ToolStripMenuItem("Оверлейные уведомления") { Checked = !cfg.Muted };
+        notes.Click += (_, _) => { cfg.Muted = notes.Checked; cfg.Save(); if (cfg.Muted) try { overlay?.Kill(); } catch { } };
+        m.Items.Add(notes);
         var auto = new ToolStripMenuItem("Запускать при входе в Windows") { Checked = Desktop.Autostart };
         auto.Click += (_, _) => Desktop.Autostart = !auto.Checked;
         m.Items.Add(auto);
@@ -107,6 +113,7 @@ class Tray : ApplicationContext
 
     void Notify(string title, string text, Dictionary<string, string> test = null)
     {
+        if (cfg.Muted && test == null) return;
         try { overlay?.Kill(); } catch { }
         try
         {
@@ -139,7 +146,7 @@ class Tray : ApplicationContext
             var s = await Core.Status(router);
             saved.Clear(); foreach (var x in s.Saved) saved[x.Key] = x.Value;
             values = s.Values;
-            if (s.Net != "") { cfg.Recent[s.Net] = DateTime.Now; cfg.Save(); }
+            if (s.Net != "") { cfg.Recent[s.Net] = DateTime.Now; cfg.History.Add(Hex(values["ssid"])); cfg.Save(); }
             Set(s.State, s.Text);
             if (router.KeyChanged)
             {
@@ -182,7 +189,9 @@ class Tray : ApplicationContext
         await gate.WaitAsync();
         try
         {
-            return await Core.Scan(router);
+            var nets = await Core.Scan(router);
+            if (nets.Count > 0) { cfg.ScanCache = nets; cfg.Save(); }
+            return nets;
         }
         finally { gate.Release(); }
     }

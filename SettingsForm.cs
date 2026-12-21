@@ -57,7 +57,38 @@ class SettingsForm : Form
         grid.Columns.Add("k", "Параметр"); grid.Columns.Add("d", "Описание"); grid.Columns.Add("v", "Значение");
         grid.Columns[0].ReadOnly = grid.Columns[1].ReadOnly = true;
         grid.Columns[1].FillWeight = 180;
-        foreach (var (k, t) in Flags) grid.Rows.Add(k, t, cfg.OverlayParams.GetValueOrDefault(k, ""));
+        grid.Columns.Add(new DataGridViewButtonColumn { HeaderText = "Выбор", FillWeight = 50 });
+        foreach (var (k, t) in Flags)
+        {
+            var row = grid.Rows[grid.Rows.Add(k, t, cfg.OverlayParams.GetValueOrDefault(k, ""))];
+            if (k.EndsWith("-color") || k.EndsWith("font-family")) row.Cells[3].Value = k.EndsWith("-color") ? "Палитра" : "Шрифт";
+            else row.Cells[3] = new DataGridViewTextBoxCell();
+            if (row.Cells[3] is DataGridViewTextBoxCell) row.Cells[3].ReadOnly = true;
+        }
+        void Set(string key, string value) => grid.Rows.Cast<DataGridViewRow>().First(r => (string)r.Cells[0].Value == key).Cells[2].Value = value;
+        grid.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != 3 || grid.Rows[e.RowIndex].Cells[3] is not DataGridViewButtonCell) return;
+            grid.EndEdit();
+            var key = (string)grid.Rows[e.RowIndex].Cells[0].Value;
+            var value = grid.Rows[e.RowIndex].Cells[2].Value as string ?? "";
+            if (key.EndsWith("-color"))
+            {
+                using var d = new ColorDialog { FullOpen = true };
+                try { d.Color = ColorTranslator.FromHtml(value); } catch { }
+                if (d.ShowDialog() == DialogResult.OK) Set(key, $"#{d.Color.R:x2}{d.Color.G:x2}{d.Color.B:x2}");
+            }
+            else
+            {
+                using var d = new FontDialog { ShowEffects = false };
+                if (value != "") d.Font = new Font(value, 14);
+                if (d.ShowDialog() != DialogResult.OK) return;
+                bool title = key.StartsWith("title");
+                Set(key, d.Font.FontFamily.Name);
+                Set(title ? "title-font-size" : "font-size", ((int)Math.Round(d.Font.SizeInPoints)).ToString());
+                if (title) Set("bold-title", d.Font.Bold ? "да" : "");
+            }
+        };
         Add(ov, "Двойной клик по названию или описанию параметра возвращает значение по умолчанию", grid);
         var defaults = new Settings().OverlayParams;
         grid.CellDoubleClick += (_, e) =>
@@ -88,6 +119,10 @@ class SettingsForm : Form
 
         var save = new Button { Text = "Сохранить", Dock = DockStyle.Bottom, Height = 34, DialogResult = DialogResult.OK };
         Controls.Add(tabs); Controls.Add(save);
+        var version = new LinkLabel { Text = "v" + typeof(SettingsForm).Assembly.GetName().Version.ToString(3), AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        Controls.Add(version); version.BringToFront();
+        Load += (_, _) => version.Location = new Point(ClientSize.Width - version.Width - 8, 4);
+        version.LinkClicked += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/davlatzu/wlan1-proxy-gui-win") { UseShellExecute = true });
         FormClosing += (_, _) =>
         {
             if (DialogResult != DialogResult.OK) return;

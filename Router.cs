@@ -15,6 +15,9 @@ public class Settings
     public Dictionary<string, DateTime> Recent { get; set; } = new();
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
+    public bool Muted { get; set; }
+    public List<string[]> ScanCache { get; set; } = new();
+    public HashSet<string> History { get; set; } = new();
     public Dictionary<string, string> OverlayParams { get; set; } = new() { ["timeout"] = "6", ["width"] = "360", ["height"] = "250" };
     public Dictionary<string, string> Commands { get; set; } = new();
 
