@@ -1,0 +1,21 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet publish wlan1-gui.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out
+      - uses: actions/upload-artifact@v4
+        with: { name: wlan1-gui, path: out/wlan1-gui.exe }
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create $env:GITHUB_REF_NAME out/wlan1-gui.exe --title $env:GITHUB_REF_NAME --generate-notes
+        env: { GH_TOKEN: '${{ github.token }}' }
