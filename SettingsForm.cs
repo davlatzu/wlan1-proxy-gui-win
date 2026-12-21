@@ -1,0 +1,74 @@
+class SettingsForm : Form
+{
+    static readonly (string Key, string Text)[] Flags = {
+        ("title","Заголовок (шаблон)"), ("text","Текст (шаблон)"), ("width","Ширина, px"), ("height","Высота, px"),
+        ("corner","Угол: top-left, top-right, bottom-left, bottom-right, center"), ("x","X, px"), ("y","Y, px"),
+        ("margin","Отступ от края, px"), ("padding","Внутренний отступ, px"), ("corner-radius","Скругление углов, px"),
+        ("bg-color","Цвет фона"), ("text-color","Цвет текста"), ("title-color","Цвет заголовка (пусто = по состоянию)"),
+        ("opacity","Непрозрачность 0–100"), ("font-family","Шрифт"), ("title-font-family","Шрифт заголовка"),
+        ("font-size","Размер шрифта"), ("title-font-size","Размер заголовка"), ("bold-title","Жирный заголовок (да)"),
+        ("image","Картинка, путь"), ("image-pos","top, bottom, left, right, wrap-left, wrap-right, title-left, title-right"),
+        ("image-width","Ширина картинки"), ("image-height","Высота картинки"), ("image-action","Действие по клику на картинку"),
+        ("timeout","Скрывать через, с (0 = никогда)"), ("no-click-close","Не закрывать кликом (да)"),
+        ("keep-open","Не закрывать после ссылки (да)"), ("steal-focus","Забирать фокус (да)"),
+        ("debug","Подробный лог Overlay (да)"), ("config","INI-файл Overlay") };
+    public static readonly string[] Switches = { "bold-title", "no-click-close", "keep-open", "steal-focus", "debug" };
+
+    public SettingsForm(Settings cfg)
+    {
+        Text = "wlan1 — настройки"; Width = 640; Height = 560; StartPosition = FormStartPosition.CenterScreen;
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        TableLayoutPanel Page(string name)
+        {
+            var page = new TabPage(name); tabs.TabPages.Add(page);
+            var p = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, AutoScroll = true };
+            p.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); page.Controls.Add(p); return p;
+        }
+        T Add<T>(TableLayoutPanel to, string label, T c) where T : Control
+        {
+            to.Controls.Add(new Label { Text = label, AutoSize = true });
+            c.Dock = DockStyle.Top; to.Controls.Add(c); return c;
+        }
+        NumericUpDown Num(TableLayoutPanel to, string label, int value, int min, int max) =>
+            Add(to, label, new NumericUpDown { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max) });
+
+        var main = Page("Подключение");
+        var user = Add(main, "Логин", new TextBox { Text = cfg.User });
+        var pass = Add(main, "Пароль", new TextBox { Text = cfg.Password, UseSystemPasswordChar = true });
+        var addr = Add(main, "Адреса: хост:порт [socks5://логин:пароль@хост:порт]",
+            new TextBox { Multiline = true, Height = 100, ScrollBars = ScrollBars.Vertical, Text = cfg.Addresses.Replace("\r", "").Replace("\n", Environment.NewLine) });
+        var poll = Num(main, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
+        var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
+
+        var ov = Page("Оверлей");
+        var on = Add(ov, "", new CheckBox { Text = "Использовать Overlay.exe", Checked = cfg.Overlay });
+        var always = Add(ov, "", new CheckBox { Text = "Показывать и запускать команды при каждом опросе", Checked = cfg.OverlayAlways });
+        var grid = new DataGridView { Height = 340, AllowUserToAddRows = false, RowHeadersVisible = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
+        grid.Columns.Add("k", "Параметр"); grid.Columns.Add("d", "Описание"); grid.Columns.Add("v", "Значение");
+        grid.Columns[0].ReadOnly = grid.Columns[1].ReadOnly = true;
+        grid.Columns[1].FillWeight = 180;
+        foreach (var (k, t) in Flags) grid.Rows.Add(k, t, cfg.OverlayParams.GetValueOrDefault(k, ""));
+        Add(ov, "Пустое значение = по умолчанию", grid);
+
+        var cmd = Page("Команды");
+        Add(cmd, "", new Label { AutoSize = true, Text = "Команда CMD для каждого состояния (пусто = ничего).\nПодстановки: {state} {ssid} {signal} {ip} {extip} {router} {proxy} {text}" });
+        var boxes = new Dictionary<string, TextBox>();
+        foreach (var (k, t) in new[] { ("ok", "Интернет есть"), ("noinet", "Включено, но нет интернета или прокси"), ("off", "Выключено"), ("error", "Роутер недоступен") })
+            boxes[k] = Add(cmd, t, new TextBox { Text = cfg.Commands.GetValueOrDefault(k, "") });
+
+        var save = new Button { Text = "Сохранить", Dock = DockStyle.Bottom, Height = 34, DialogResult = DialogResult.OK };
+        Controls.Add(tabs); Controls.Add(save);
+        FormClosing += (_, _) =>
+        {
+            if (DialogResult != DialogResult.OK) return;
+            grid.EndEdit();
+            cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
+            cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
+            cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked;
+            cfg.OverlayParams = grid.Rows.Cast<DataGridViewRow>()
+                .Select(r => (K: (string)r.Cells[0].Value, V: (r.Cells[2].Value as string ?? "").Trim()))
+                .Where(p => p.V != "").ToDictionary(p => p.K, p => p.V);
+            cfg.Commands = boxes.ToDictionary(b => b.Key, b => b.Value.Text.Trim());
+        };
+    }
+}

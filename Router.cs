@@ -14,23 +14,19 @@ public class Settings
     public Dictionary<string, DateTime> Recent { get; set; } = new();
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
-    public int OverlayTimeout { get; set; } = 6;
-    public int OverlayOpacity { get; set; } = 85;
-    public int OverlayWidth { get; set; } = 340;
-    public int OverlayHeight { get; set; } = 170;
-    public string OverlayBg { get; set; } = "#1e1e1e";
-    public string OverlayArgs { get; set; } = "";
+    public Dictionary<string, string> OverlayParams { get; set; } = new() { ["timeout"] = "6", ["width"] = "360", ["height"] = "250" };
+    public Dictionary<string, string> Commands { get; set; } = new();
 
-    static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "wlan1-gui", "settings.dat");
+    static string FilePath => Path.Combine(AppContext.BaseDirectory, "settings.dat");
+    static string OldPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "wlan1-gui", "settings.dat");
     // Весь файл зашифрован DPAPI: внутри пароли роутера и прокси
     public static Settings Load()
     {
-        try { return JsonSerializer.Deserialize<Settings>(ProtectedData.Unprotect(File.ReadAllBytes(FilePath), null, DataProtectionScope.CurrentUser)); }
+        try { return JsonSerializer.Deserialize<Settings>(ProtectedData.Unprotect(File.ReadAllBytes(File.Exists(FilePath) ? FilePath : OldPath), null, DataProtectionScope.CurrentUser)); }
         catch { return new Settings(); }
     }
     public void Save()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
         File.WriteAllBytes(FilePath, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(this), null, DataProtectionScope.CurrentUser));
     }
 }

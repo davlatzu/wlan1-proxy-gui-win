@@ -23,11 +23,16 @@ class Tray : ApplicationContext
         printf 'ssid=%b\n' "$(echo "$l" | sed -n 's/^[[:space:]]*SSID: //p')"
         echo "net=$(cat /etc/wlan1/.last 2>/dev/null)"
         for f in /etc/wlan1/*.conf; do [ -f "$f" ] && echo "p:$(basename "$f" .conf)=$(sed -n 's/^[[:space:]]*ssid=//p' "$f" | head -n1)"; done
+        echo "listen=$(netstat -tlnp 2>/dev/null | awk '/3proxy/{print $4}' | tr '\n' ' ')"
         echo "signal=$(echo "$l" | sed -n 's/^[[:space:]]*signal: //p')"
         echo "ip=$(ip -4 -o addr show dev wlan1 2>/dev/null | awk '{print $4}' | head -n1)"
         kill -0 "$(cat /var/run/wlan1-wpa.pid 2>/dev/null)" 2>/dev/null && echo on=1
         kill -0 "$(cat /var/run/wlan1-3proxy.pid 2>/dev/null)" 2>/dev/null && echo proxy=1
-        curl -4 -s -o /dev/null -m 5 --interface wlan1 http://1.1.1.1 2>/dev/null && echo inet=1
+        if curl -4 -s -o /dev/null -m 5 --interface wlan1 http://1.1.1.1 2>/dev/null; then
+          echo inet=1
+          e=$(curl -4 -sf -m 5 --interface wlan1 http://api.ipify.org || curl -4 -sf -m 5 --interface wlan1 http://ifconfig.me/ip)
+          echo "extip=$e"
+        fi
         """;
 
     Settings cfg = Settings.Load();
@@ -52,7 +57,7 @@ class Tray : ApplicationContext
         timer.Tick += async (_, _) => { if (gate.CurrentCount > 0) await Refresh(); };
         timer.Start();
         var start = new System.Windows.Forms.Timer { Interval = 100 };
-        start.Tick += async (_, _) => { start.Dispose(); if (cfg.Password == "") await Edit(); else await Refresh(); };
+        start.Tick += async (_, _) => { start.Dispose(); if (cfg.Password == "") await Edit(); else await Refresh(true); };
         start.Start();
     }
 
@@ -94,6 +99,9 @@ class Tray : ApplicationContext
         Sub("Недавние сети", cfg.Recent.Where(r => r.Value > limit && saved.ContainsKey(r.Key)).OrderByDescending(r => r.Value).Select(r => r.Key));
         Sub("Сохранённые сети", saved.Keys.OrderBy(k => k));
         m.Items.Add("Сканировать эфир…", null, (_, _) => new ScanForm(Scan, Connect).Show());
+        var auto = new ToolStripMenuItem("Запускать при входе в Windows") { Checked = Desktop.Autostart };
+        auto.Click += (_, _) => Desktop.Autostart = !auto.Checked;
+        m.Items.Add(auto);
         m.Items.Add("Настройки…", null, async (_, _) => await Edit());
         m.Items.Add("Выход", null, (_, _) => { icon.Visible = false; router.Dispose(); ExitThread(); });
 
@@ -106,21 +114,53 @@ class Tray : ApplicationContext
         }
     }
 
+    Dictionary<string, string> values = new();   // подстановки для шаблонов
+
+    // Имя сети задаёт чужая точка доступа: в командную строку идут только безопасные символы
+    static string Clean(string t) => Regex.Replace(t.Replace("\n", ", "), @"[^\p{L}\p{Nd} ._:/,+=@#\[\]-]", "");
+
+    string Fill(string template, Func<string, string> clean) =>
+        Regex.Replace(template, @"\{(\w+)\}", m => values.TryGetValue(m.Groups[1].Value, out var v) ? clean(v) : m.Value);
+
     void Notify(string title, string text)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "Overlay.exe");
         if (!cfg.Overlay || !File.Exists(exe)) { icon.ShowBalloonTip(6000, title, text, ToolTipIcon.None); return; }
         try { overlay?.Kill(); } catch { }
-        var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
         string Safe(string t) => t.Replace("<", "‹").Replace(">", "›").Replace("\n", "<br>");
-        foreach (var a in new[] { "--title", Safe(title), "--text", Safe(text), "--corner", "bottom-right",
-            "--timeout", cfg.OverlayTimeout.ToString(), "--opacity", cfg.OverlayOpacity.ToString(),
-            "--width", cfg.OverlayWidth.ToString(), "--height", cfg.OverlayHeight.ToString(), "--bg-color", cfg.OverlayBg,
-            "--title-color", $"#{state.R:x2}{state.G:x2}{state.B:x2}" }.Concat(cfg.OverlayArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries)))
-            psi.ArgumentList.Add(a);
-        try { overlay = Process.Start(psi); }
+        var p = new Dictionary<string, string>(cfg.OverlayParams);
+        p["title"] = p.TryGetValue("title", out var tt) ? Fill(tt, Safe) : Safe(title);
+        p["text"] = p.TryGetValue("text", out var tx) ? Fill(tx, Safe) : Safe(text);
+        p.TryAdd("corner", "bottom-right");
+        p.TryAdd("title-color", $"#{state.R:x2}{state.G:x2}{state.B:x2}");
+        var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
+        foreach (var (k, v) in p)
+        {
+            if (SettingsForm.Switches.Contains(k)) { if (v is "да" or "true" or "1") psi.ArgumentList.Add("--" + k); }
+            else { psi.ArgumentList.Add("--" + k); psi.ArgumentList.Add(v); }
+        }
+        try
+        {
+            overlay = Process.Start(psi);
+            if (p["corner"].StartsWith("bottom") || p.ContainsKey("y")) Desktop.KeepAboveTaskbar(overlay.Id);
+        }
         catch (Exception e) { icon.ShowBalloonTip(6000, "Overlay не запустился", e.Message, ToolTipIcon.Error); }
     }
+
+    void External()
+    {
+        var key = state == Color.LimeGreen ? "ok" : state == Color.Gold ? "noinet" : state == Color.Gray ? "off" : "error";
+        var line = cfg.Commands.GetValueOrDefault(key, "");
+        if (line == "") return;
+        try { Process.Start(new ProcessStartInfo("cmd.exe", $"/s /c \"{Fill(line, Clean)}\"") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppContext.BaseDirectory }); }
+        catch (Exception e) { icon.ShowBalloonTip(6000, "Команда не запустилась", e.Message, ToolTipIcon.Error); }
+    }
+
+    // "адрес:порт ..." от 3proxy -> по строке на адрес роутера
+    static string Proxies(string listen) => string.Join("\n", listen.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(a => (Ip: a[..a.LastIndexOf(':')], Port: a[(a.LastIndexOf(':') + 1)..]))
+        .GroupBy(a => a.Ip).Select(g => $"{g.Key} → " + string.Join(", ", g.Select(a => a.Port).Distinct().OrderBy(x => x)
+            .Select(x => x == "10800" ? "SOCKS 10800" : x == "10801" ? "HTTP 10801" : "сеть " + x))));
 
     async Task Refresh(bool show = false)
     {
@@ -132,6 +172,9 @@ class Tray : ApplicationContext
                 .Select(l => l.Split('=', 2)).Where(a => a.Length == 2)
                 .ToDictionary(a => a[0], a => a[1].Trim());
             string Get(string k) => v.GetValueOrDefault(k, "");
+            var ext = Regex.IsMatch(Get("extip"), @"^[0-9.]{7,15}$") ? Get("extip") : "не определён";
+            var proxies = Proxies(Get("listen"));
+            values = new() { ["ssid"] = Get("ssid"), ["signal"] = Get("signal"), ["ip"] = Get("ip"), ["extip"] = ext, ["router"] = router.Address, ["proxy"] = proxies };
             saved.Clear();
             foreach (var p in v.Where(p => p.Key.StartsWith("p:"))) saved[p.Key[2..]] = p.Value;
             if (Get("on") == "1" && Get("ssid") != "" && Get("net") != "") { cfg.Recent[Get("net")] = DateTime.Now; cfg.Save(); }
@@ -141,7 +184,7 @@ class Tray : ApplicationContext
             {
                 bool ok = Get("inet") == "1" && Get("proxy") == "1";
                 Set(ok ? Color.LimeGreen : Color.Gold,
-                    $"{(Get("ssid") == "" ? "не подключено к сети" : Get("ssid"))} {Get("signal")}\nИнтернет: {(Get("inet") == "1" ? "есть" : "нет")}, прокси: {(Get("proxy") == "1" ? "работает" : "нет")}\nIP: {Get("ip")}\nРоутер: {router.Address}");
+                    $"{(Get("ssid") == "" ? "не подключено к сети" : Get("ssid"))} {Get("signal")}\nИнтернет: {(Get("inet") == "1" ? "есть" : "нет")}, прокси: {(Get("proxy") == "1" ? "работает" : "нет")}\nВнешний IP: {ext}\nIP wlan1: {Get("ip")}\nРоутер: {router.Address}{(proxies == "" ? "" : "\nПрокси:\n" + proxies)}");
             }
             if (router.KeyChanged)
             {
@@ -149,10 +192,15 @@ class Tray : ApplicationContext
                 icon.ShowBalloonTip(5000, "wlan1", "Ключ SSH роутера изменился (принят автоматически)", ToolTipIcon.Warning);
             }
         }
-        catch (Exception e) { Set(Color.Red, "Роутер недоступен: " + e.Message); }
+        catch (Exception e) { values = new(); Set(Color.Red, "Роутер недоступен: " + e.Message); }
         finally { gate.Release(); }
         // оверлей: по кнопке, при смене состояния или сети, либо при каждом опросе
-        if (show || cfg.OverlayAlways || before != (state, Head(details))) Notify("wlan1", details);
+        if (show || cfg.OverlayAlways || before != (state, Head(details)))
+        {
+            values["text"] = details; values["state"] = Head(details);
+            Notify("wlan1", details);
+            External();
+        }
     }
 
     // первая строка без уровня сигнала, чтобы его колебания не считались сменой состояния
@@ -217,44 +265,18 @@ class Tray : ApplicationContext
     async Task Edit()
     {
         if (open != null) { open.Activate(); return; }
-        using var f = open = new Form { Text = "wlan1 — настройки", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false };
-        var root = new FlowLayoutPanel { AutoSize = true, Padding = new Padding(8), WrapContents = false };
-        FlowLayoutPanel Column() { var p = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false }; root.Controls.Add(p); return p; }
-        var left = Column(); var right = Column();
-        T Add<T>(FlowLayoutPanel to, string label, T c) where T : Control
-        {
-            to.Controls.Add(new Label { Text = label, AutoSize = true });
-            c.Width = to == left ? 380 : 240; to.Controls.Add(c); return c;
-        }
-        NumericUpDown Num(FlowLayoutPanel to, string label, int value, int min, int max) =>
-            Add(to, label, new NumericUpDown { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max) });
-        var user = Add(left, "Логин", new TextBox { Text = cfg.User });
-        var pass = Add(left, "Пароль", new TextBox { Text = cfg.Password, UseSystemPasswordChar = true });
-        var addr = Add(left, "Адреса: хост:порт [socks5://логин:пароль@хост:порт]",
-            new TextBox { Multiline = true, Height = 100, ScrollBars = ScrollBars.Vertical, Text = cfg.Addresses.Replace("\r", "").Replace("\n", Environment.NewLine) });
-        var poll = Num(left, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
-        var days = Num(left, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
-        var on = Add(right, "Оверлей", new CheckBox { Text = "Использовать Overlay.exe", Checked = cfg.Overlay });
-        var always = Add(right, "", new CheckBox { Text = "Показывать при каждом опросе", Checked = cfg.OverlayAlways });
-        var time = Num(right, "Скрывать через, секунд (0 — никогда)", cfg.OverlayTimeout, 0, 3600);
-        var alpha = Num(right, "Непрозрачность, %", cfg.OverlayOpacity, 10, 100);
-        var w = Num(right, "Ширина", cfg.OverlayWidth, 150, 1200);
-        var h = Num(right, "Высота", cfg.OverlayHeight, 80, 800);
-        var bg = Add(right, "Цвет фона (#RRGGBB)", new TextBox { Text = cfg.OverlayBg });
-        var args = Add(right, "Доп. параметры Overlay (без пробелов в значениях)", new TextBox { Text = cfg.OverlayArgs });
-        var save = new Button { Text = "Сохранить", AutoSize = true, DialogResult = DialogResult.OK };
-        left.Controls.Add(save); f.Controls.Add(root); f.AcceptButton = save;
+        await gate.WaitAsync();   // опрос не должен читать настройки во время правки
+        using var f = open = new SettingsForm(cfg);
         var result = f.ShowDialog();
         open = null;
-        if (result != DialogResult.OK) return;
-        await gate.WaitAsync();
-        cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text; cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
-        cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked; cfg.OverlayTimeout = (int)time.Value; cfg.OverlayOpacity = (int)alpha.Value;
-        cfg.OverlayWidth = (int)w.Value; cfg.OverlayHeight = (int)h.Value; cfg.OverlayBg = bg.Text; cfg.OverlayArgs = args.Text;
-        cfg.Save();
-        router.Dispose(); router = new Router(cfg);
-        timer.Interval = cfg.PollSeconds * 1000;
+        if (result == DialogResult.OK)
+        {
+            try { cfg.Save(); }
+            catch (Exception e) { MessageBox.Show("Не удалось сохранить настройки в папке программы: " + e.Message); }
+            router.Dispose(); router = new Router(cfg);
+            timer.Interval = cfg.PollSeconds * 1000;
+        }
         gate.Release();
-        await Refresh(true);
+        if (result == DialogResult.OK) await Refresh(true);
     }
 }
