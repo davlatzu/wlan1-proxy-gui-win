@@ -9,7 +9,17 @@ public class Settings
     public string Password { get; set; } = "";
     public string Addresses { get; set; } = "192.168.1.1:22";
     public string HostKey { get; set; } = "";
-    public int PollSeconds { get; set; } = 10;
+    public int PollSeconds { get; set; } = 60;
+    public int RecentDays { get; set; } = 14;
+    public Dictionary<string, DateTime> Recent { get; set; } = new();
+    public bool Overlay { get; set; } = true;
+    public bool OverlayAlways { get; set; }
+    public int OverlayTimeout { get; set; } = 6;
+    public int OverlayOpacity { get; set; } = 85;
+    public int OverlayWidth { get; set; } = 340;
+    public int OverlayHeight { get; set; } = 170;
+    public string OverlayBg { get; set; } = "#1e1e1e";
+    public string OverlayArgs { get; set; } = "";
 
     static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "wlan1-gui", "settings.dat");
     // Весь файл зашифрован DPAPI: внутри пароли роутера и прокси
