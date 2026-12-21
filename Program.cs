@@ -161,20 +161,6 @@ class Tray : ApplicationContext
     async Task Command(string name)
     {
         await gate.WaitAsync();
-        try
-        {
-            icon.ShowBalloonTip(3000, "wlan1", $"Выполняется wlan1 {name}…", ToolTipIcon.Info);
-            var output = await router.Run($"wlan1 {name} </dev/null >/tmp/wlan1-gui.out 2>&1; tail -n 6 /tmp/wlan1-gui.out", 180);
-            icon.ShowBalloonTip(8000, "wlan1 " + name, output.Trim() == "" ? "Готово" : output.Trim(), ToolTipIcon.None);
-        }
-        catch (Exception e) { icon.ShowBalloonTip(8000, "Ошибка", e.Message, ToolTipIcon.Error); }
-        finally { gate.Release(); }
-        await Refresh();
-    }
-
-    async Task Command(string name)
-    {
-        await gate.WaitAsync();
         string output = "";
         try
         {
