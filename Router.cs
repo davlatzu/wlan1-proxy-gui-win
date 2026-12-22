@@ -16,6 +16,7 @@ public class Settings
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
     public bool Muted { get; set; }
+    public bool ShowWindow { get; set; } = true;
     public List<string[]> ScanCache { get; set; } = new();
     public HashSet<string> History { get; set; } = new();
     public Dictionary<string, string> OverlayParams { get; set; } = new() { ["timeout"] = "6", ["width"] = "360", ["height"] = "250" };

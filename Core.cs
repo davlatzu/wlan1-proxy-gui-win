@@ -100,3 +100,60 @@ static class Core
         return Process.Start(psi);
     }
 }
+
+public record NetRow(string Profile, string Ssid, string Port, string Signal, DateTime? Last, bool Active);
+public record HistRow(DateTime? Time, string Raw, string Net, string Signal, string Ip, string Event);
+
+public interface IHost
+{
+    Task<List<NetRow>> LoadNets();
+    Task<List<HistRow>> LoadHistory();
+    Task Toggle(NetRow row);
+    void OpenScan();
+}
+
+static class NetData
+{
+    // Порты и журнал подключений ведёт сам скрипт на роутере; пути читаем из его настроек
+    const string Script = """
+        p=$(grep -m1 '^PORTS_FILE=' /usr/bin/wlan1 | cut -d= -f2- | sed 's/[[:space:]]*#.*//' | tr -d "\"'")
+        l=$(grep -m1 '^LOG_FILE=' /usr/bin/wlan1 | cut -d= -f2- | sed 's/[[:space:]]*#.*//' | tr -d "\"'")
+        echo '#ports'; cat "$p" 2>/dev/null
+        echo '#log'; tail -n 3000 "$l" 2>/dev/null
+        """;
+
+    public static async Task<(Dictionary<string, string> Ports, List<HistRow> Log)> Load(Router router)
+    {
+        var ports = new Dictionary<string, string>(); var log = new List<HistRow>(); var section = "";
+        foreach (var raw in (await router.Run(Script)).Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line is "#ports" or "#log") { section = line; continue; }
+            if (section == "#ports")
+            {
+                int i = line.LastIndexOf(" - ");
+                if (!line.TrimStart().StartsWith('#') && i > 0) ports[line[..i].Trim()] = line[(i + 3)..].Trim();
+            }
+            else if (section == "#log")
+            {
+                var m = Regex.Match(line, @"^(\d{4}\.\d{2}\.\d{2} \d{2}-\d{2}-\d{2}) - (.*) - (-?\d+ dBm|-) - (\S+) - (connected|disconnected)");
+                if (!m.Success) continue;
+                DateTime? t = DateTime.TryParseExact(m.Groups[1].Value, "yyyy.dd.MM HH-mm-ss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : null;
+                log.Add(new HistRow(t, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value, m.Groups[5].Value));
+            }
+        }
+        return (ports, log);
+    }
+
+    static string SsidOf(string value) =>
+        Regex.IsMatch(value, "^([0-9a-fA-F]{2})+$") ? Encoding.UTF8.GetString(Convert.FromHexString(value)) : value.Trim('"');
+
+    public static List<NetRow> Networks(Info s, Settings cfg, Dictionary<string, string> ports, List<HistRow> log) =>
+        s.Saved.Select(p =>
+        {
+            var ssid = SsidOf(p.Value);
+            var times = log.Where(h => h.Event == "connected" && h.Time != null && (h.Net == ssid || h.Net == p.Key)).Select(h => h.Time).ToList();
+            var scan = cfg.ScanCache.FirstOrDefault(n => n[6].Trim().Equals(p.Value, StringComparison.OrdinalIgnoreCase));
+            return new NetRow(p.Key, ssid, ports.GetValueOrDefault(ssid, ""), scan?[1] ?? "", times.Count > 0 ? times.Max() : null, p.Key == s.Net);
+        }).OrderByDescending(r => r.Active).ThenByDescending(r => r.Last ?? DateTime.MinValue).ThenBy(r => r.Ssid).ToList();
+}

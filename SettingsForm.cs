@@ -14,10 +14,15 @@ class SettingsForm : Form
         ("debug","Подробный лог Overlay (да)"), ("config","INI-файл Overlay") };
     public static readonly string[] Switches = { "bold-title", "no-click-close", "keep-open", "steal-focus", "debug" };
 
-    public SettingsForm(Settings cfg, Action<Dictionary<string, string>> testOverlay)
+    TabControl tabs;
+    Func<Task> reload = () => Task.CompletedTask;
+    public Task Reload() => reload();
+    public void ShowTab(int i) { if (i < tabs.TabPages.Count) tabs.SelectedIndex = i; }
+
+    public SettingsForm(Settings cfg, Action<Dictionary<string, string>> testOverlay, IHost host, Func<Task> onSave)
     {
         Text = "wlan1 — настройки"; Width = 640; Height = 560; StartPosition = FormStartPosition.CenterScreen;
-        var tabs = new TabControl { Dock = DockStyle.Fill };
+        tabs = new TabControl { Dock = DockStyle.Fill };
         TableLayoutPanel Page(string name)
         {
             var page = new TabPage(name); tabs.TabPages.Add(page);
@@ -32,6 +37,65 @@ class SettingsForm : Form
         NumericUpDown Num(TableLayoutPanel to, string label, int value, int min, int max) =>
             Add(to, label, new NumericUpDown { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max) });
 
+        // ---- первая вкладка: список сетей
+        var tabNets = new TabPage("Сети"); tabs.TabPages.Add(tabNets);
+        var table = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, RowHeadersVisible = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
+        foreach (var (c, w) in new[] { ("", 25), ("Сеть", 200), ("Порт", 60), ("Сигнал", 60), ("Последнее подключение", 140) })
+            table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = c, FillWeight = w, SortMode = DataGridViewColumnSortMode.NotSortable });
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4) };
+        Button Btn(string t) { var b = new Button { Text = t, AutoSize = true }; bar.Controls.Add(b); return b; }
+        var bReload = Btn("Обновить"); var bScan = Btn("Сканировать эфир…"); var bHist = Btn("Вся история…");
+        tabNets.Controls.Add(table); tabNets.Controls.Add(bar);
+
+        async Task ShowHistory(NetRow r)
+        {
+            try
+            {
+                var all = await host.LoadHistory();
+                var rows = r == null ? all : all.Where(h => h.Net == r.Ssid || h.Net == r.Profile).ToList();
+                new HistoryForm(rows, r == null ? "История подключений" : "История: " + r.Ssid).Show();
+            }
+            catch (Exception e) { MessageBox.Show(e.Message); }
+        }
+        reload = async () =>
+        {
+            List<NetRow> rows;
+            try { rows = await host.LoadNets(); } catch (Exception e) { Text = "wlan1 — " + e.Message; return; }
+            Text = "wlan1";
+            table.Rows.Clear();
+            foreach (var r in rows)
+            {
+                var i = table.Rows.Add(r.Active ? "✓" : "", r.Ssid, r.Port, r.Signal == "" ? "—" : r.Signal, r.Last?.ToString("dd.MM.yyyy HH:mm") ?? "—");
+                table.Rows[i].Tag = r;
+                if (r.Active) { table.Rows[i].DefaultCellStyle.BackColor = Color.FromArgb(200, 240, 200); table.Rows[i].DefaultCellStyle.Font = new Font(table.Font, FontStyle.Bold); }
+            }
+            table.ClearSelection();
+        };
+        bReload.Click += async (_, _) => await reload();
+        bScan.Click += (_, _) => host.OpenScan();
+        bHist.Click += async (_, _) => await ShowHistory(null);
+        table.CellDoubleClick += async (_, e) =>
+        {
+            if (e.RowIndex >= 0 && table.Rows[e.RowIndex].Tag is NetRow r && !r.Active) await host.Toggle(r);
+        };
+        table.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            var h = table.HitTest(e.X, e.Y);
+            if (h.RowIndex >= 0) { table.ClearSelection(); table.Rows[h.RowIndex].Selected = true; table.CurrentCell = table.Rows[h.RowIndex].Cells[1]; }
+        };
+        var menu = new ContextMenuStrip(); table.ContextMenuStrip = menu;
+        menu.Opening += (_, e) =>
+        {
+            menu.Items.Clear();
+            if (table.CurrentRow?.Tag is not NetRow r || !table.CurrentRow.Selected) { e.Cancel = true; return; }
+            menu.Items.Add(r.Active ? "Отключиться" : "Подключиться", null, async (_, _) => await host.Toggle(r));
+            menu.Items.Add("История подключений…", null, async (_, _) => await ShowHistory(r));
+            menu.Items.Add("Замер скорости (скоро)").Enabled = false;
+        };
+        tabs.SelectedIndexChanged += async (_, _) => { if (tabs.SelectedIndex == 0) await reload(); };
+        Shown += async (_, _) => await reload();
+
         var main = Page("Подключение");
         var user = Add(main, "Логин", new TextBox { Text = cfg.User });
         var pass = Add(main, "Пароль", new TextBox { Text = cfg.Password, UseSystemPasswordChar = true });
@@ -40,6 +104,7 @@ class SettingsForm : Form
         var poll = Num(main, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
 
+        var showAtStart = Add(main, "", new CheckBox { Text = "Открывать это окно при запуске программы", Checked = cfg.ShowWindow });
         var test = Add(main, "", new Button { Text = "Проверить подключение", Height = 32 });
         test.Click += async (_, _) =>
         {
@@ -117,20 +182,24 @@ class SettingsForm : Form
         var copy = Add(cmd, "", new Button { Text = "Копировать всю справку", Height = 30 });
         copy.Click += (_, _) => Clipboard.SetText(help.Text);
 
-        var save = new Button { Text = "Сохранить", Dock = DockStyle.Bottom, Height = 34, DialogResult = DialogResult.OK };
+        var save = new Button { Text = "Сохранить", Dock = DockStyle.Bottom, Height = 34 };
         Controls.Add(tabs); Controls.Add(save);
         var version = new LinkLabel { Text = "v" + typeof(SettingsForm).Assembly.GetName().Version.ToString(3), AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
         Controls.Add(version); version.BringToFront();
         Load += (_, _) => version.Location = new Point(ClientSize.Width - version.Width - 8, 4);
         version.LinkClicked += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/davlatzu/wlan1-proxy-gui-win") { UseShellExecute = true });
-        FormClosing += (_, _) =>
+        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        save.Click += async (_, _) =>
         {
-            if (DialogResult != DialogResult.OK) return;
+            cfg.ShowWindow = showAtStart.Checked;
             cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
             cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
             cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked;
             cfg.OverlayParams = Params();
             cfg.Commands = boxes.ToDictionary(b => b.Key, b => b.Value.Text.Trim());
+            save.Enabled = false;
+            await onSave();
+            save.Text = "Сохранено ✓"; await Task.Delay(1500); save.Text = "Сохранить"; save.Enabled = true;
         };
     }
 }

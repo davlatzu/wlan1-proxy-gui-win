@@ -18,7 +18,7 @@ static class Program
     }
 }
 
-class Tray : ApplicationContext
+class Tray : ApplicationContext, IHost
 {
     Settings cfg = Settings.Load();
     Router router;
@@ -32,10 +32,11 @@ class Tray : ApplicationContext
     {
         router = new Router(cfg);
         var menu = new ContextMenuStrip();
-        menu.Opening += (_, e) => { Build(menu); e.Cancel = false; };
+        menu.Opening += (_, e) => { Build(menu); e.Cancel = false; if (gate.CurrentCount > 0) _ = Refresh(); };
         Build(menu);
         icon.ContextMenuStrip = menu;
         var show = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+        icon.DoubleClick += (_, _) => OpenMain();
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) show.Invoke(icon, null); };
         Set(Color.Gray, "Подключение…");
         timer.Interval = Math.Max(5, cfg.PollSeconds) * 1000;
@@ -46,7 +47,7 @@ class Tray : ApplicationContext
         ThreadPool.RegisterWaitForSingleObject(new EventWaitHandle(false, EventResetMode.AutoReset, Core.Signal),
             (_, _) => ui.BeginInvoke(async () => await Refresh(true)), null, -1, false);
         var start = new System.Windows.Forms.Timer { Interval = 100 };
-        start.Tick += async (_, _) => { start.Dispose(); if (cfg.Password == "") await Edit(); else await Refresh(true); };
+        start.Tick += async (_, _) => { start.Dispose(); if (cfg.ShowWindow || cfg.Password == "") OpenMain(cfg.Password == "" ? 1 : 0); if (cfg.Password != "") await Refresh(true); };
         start.Start();
     }
 
@@ -83,21 +84,22 @@ class Tray : ApplicationContext
         m.Items.Clear();
         foreach (var line in details.Split('\n')) m.Items.Add(line).Enabled = false;
         m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Открыть окно", null, (_, _) => OpenMain());
         m.Items.Add("Проверить статус", null, async (_, _) => await Refresh(true));
-        m.Items.Add("Включить", null, async (_, _) => await Command("on"));
-        m.Items.Add("Выключить", null, async (_, _) => await Command("off"));
+        toggle = new ToolStripMenuItem();
+        toggle.Click += async (_, _) => await Command(state == Color.Gray ? "on" : "off");
+        m.Items.Add(toggle); UpdateToggle();
         var limit = DateTime.Now.AddDays(-cfg.RecentDays);
         Sub("Недавние сети", cfg.Recent.Where(r => r.Value > limit && saved.ContainsKey(r.Key)).OrderByDescending(r => r.Value).Select(r => r.Key));
         Sub("Сохранённые сети", saved.Keys.OrderBy(k => k));
-        m.Items.Add("Сканировать эфир…", null, (_, _) => new ScanForm(Scan, Connect, cfg.ScanCache, Hex(values.GetValueOrDefault("ssid", "")),
-            hex => cfg.History.Contains(hex) || cfg.Recent.Keys.Any(k => saved.GetValueOrDefault(k) == hex)).Show());
+        m.Items.Add("Сканировать эфир…", null, (_, _) => OpenScan());
         var notes = new ToolStripMenuItem("Оверлейные уведомления") { Checked = !cfg.Muted };
         notes.Click += (_, _) => { cfg.Muted = notes.Checked; cfg.Save(); if (cfg.Muted) try { overlay?.Kill(); } catch { } };
         m.Items.Add(notes);
         var auto = new ToolStripMenuItem("Запускать при входе в Windows") { Checked = Desktop.Autostart };
         auto.Click += (_, _) => Desktop.Autostart = !auto.Checked;
         m.Items.Add(auto);
-        m.Items.Add("Настройки…", null, async (_, _) => await Edit());
+        m.Items.Add("Настройки…", null, (_, _) => OpenMain(1));
         m.Items.Add("Выход", null, (_, _) => { icon.Visible = false; router.Dispose(); ExitThread(); });
 
         void Sub(string title, IEnumerable<string> names)
@@ -145,7 +147,7 @@ class Tray : ApplicationContext
         {
             var s = await Core.Status(router);
             saved.Clear(); foreach (var x in s.Saved) saved[x.Key] = x.Value;
-            values = s.Values;
+            values = s.Values; lastInfo = s;
             if (s.Net != "") { cfg.Recent[s.Net] = DateTime.Now; cfg.History.Add(Hex(values["ssid"])); cfg.Save(); }
             Set(s.State, s.Text);
             if (router.KeyChanged)
@@ -156,6 +158,8 @@ class Tray : ApplicationContext
         }
         catch (Exception e) { values = new(); Set(Color.Red, "Роутер недоступен: " + e.Message); }
         finally { gate.Release(); }
+        UpdateToggle();
+        if (main is { Visible: true, IsDisposed: false }) _ = main.Reload();
         // оверлей: по кнопке, при смене состояния или сети, либо при каждом опросе
         if (show || cfg.OverlayAlways || before != (state, Head(details)))
         {
@@ -179,6 +183,7 @@ class Tray : ApplicationContext
         }
         catch (Exception e) { output = e.Message; }
         finally { gate.Release(); }
+        UpdateToggle();
         await Refresh(true);
         if (name != "off" && state != Color.LimeGreen) MessageBox.Show(details + "\n\n" + output, "wlan1 " + name);
     }
@@ -218,22 +223,57 @@ class Tray : ApplicationContext
         await Command("on " + name);
     }
 
-    Form open;
-    async Task Edit()
+    SettingsForm main;
+    Info lastInfo;
+
+    void OpenMain(int tab = 0)
     {
-        if (open != null) { open.Activate(); return; }
-        await gate.WaitAsync();   // опрос не должен читать настройки во время правки
-        using var f = open = new SettingsForm(cfg, TestOverlay);
-        var result = f.ShowDialog();
-        open = null;
-        if (result == DialogResult.OK)
+        if (main == null || main.IsDisposed) main = new SettingsForm(cfg, TestOverlay, this, Apply);
+        main.Show(); main.Activate(); main.ShowTab(tab);
+    }
+
+    async Task Apply()
+    {
+        await gate.WaitAsync();
+        try
         {
-            try { cfg.Save(); }
-            catch (Exception e) { MessageBox.Show("Не удалось сохранить настройки в папке программы: " + e.Message); }
+            try { cfg.Save(); } catch (Exception e) { MessageBox.Show("Не удалось сохранить настройки в папке программы: " + e.Message); }
             router.Dispose(); router = new Router(cfg);
             timer.Interval = cfg.PollSeconds * 1000;
         }
-        gate.Release();
-        if (result == DialogResult.OK) await Refresh(true);
+        finally { gate.Release(); }
+        await Refresh(true);
+    }
+
+    public async Task<List<NetRow>> LoadNets()
+    {
+        if (lastInfo == null) await Refresh();
+        if (lastInfo == null) throw new Exception("Роутер недоступен");
+        await gate.WaitAsync();
+        try { var (ports, log) = await NetData.Load(router); return NetData.Networks(lastInfo, cfg, ports, log); }
+        finally { gate.Release(); }
+    }
+
+    public async Task<List<HistRow>> LoadHistory()
+    {
+        await gate.WaitAsync();
+        try { return (await NetData.Load(router)).Log; }
+        finally { gate.Release(); }
+    }
+
+    public Task Toggle(NetRow r) => Command(r.Active ? "off" : "on " + r.Profile);
+
+    public void OpenScan() => new ScanForm(Scan, Connect, cfg.ScanCache, Hex(values.GetValueOrDefault("ssid", "")),
+        hex => cfg.History.Contains(hex) || cfg.Recent.Keys.Any(k => saved.GetValueOrDefault(k) == hex)).Show();
+
+    // Один пункт «Включить / Выключить»: текст по последнему опросу, обновляется при открытии меню
+    ToolStripMenuItem toggle;
+    void UpdateToggle()
+    {
+        if (toggle == null) return;
+        bool busy = gate.CurrentCount == 0;
+        toggle.Enabled = !busy && state != Color.Red && lastInfo != null;
+        toggle.Text = busy ? "Выполняется…" : state == Color.Red ? "Роутер недоступен" : lastInfo == null ? "Проверка…"
+            : state == Color.Gray ? "Включить wlan1" : "Выключить wlan1";
     }
 }
