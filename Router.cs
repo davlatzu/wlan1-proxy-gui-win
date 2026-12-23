@@ -16,6 +16,7 @@ public class Settings
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
     public bool Muted { get; set; }
+    public string SpeedProxy { get; set; } = "";
     public bool ShowWindow { get; set; } = true;
     public List<string[]> ScanCache { get; set; } = new();
     public HashSet<string> History { get; set; } = new();

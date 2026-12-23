@@ -6,6 +6,18 @@ public record Info(Color State, string Text, Dictionary<string, string> Values, 
 
 static class Core
 {
+    public const string CancelTimer = "kill $(cat /tmp/wlan1-gui.timer.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/wlan1-gui.timer.pid /tmp/wlan1-gui.timer.end; ";
+    public static string SetTimer(int sec) => CancelTimer + $"nohup sh -c 'sleep {sec}; wlan1 off </dev/null >/dev/null 2>&1; rm -f /tmp/wlan1-gui.timer.pid /tmp/wlan1-gui.timer.end' >/dev/null 2>&1 & echo $! > /tmp/wlan1-gui.timer.pid; echo $(( $(date +%s) + {sec} )) > /tmp/wlan1-gui.timer.end";
+    public const string DisconnectKeepUp = "wlan1 off </dev/null >/dev/null 2>&1; ip link set wlan1 up";
+    public const string CheckScript = """
+        echo "== Адрес wlan1 =="; ip -4 -o addr show dev wlan1 | awk '{print $4}'
+        echo; echo "== MAC wlan1 =="; cat /sys/class/net/wlan1/address
+        echo; echo "== Маскировка имени и MAC (последняя запись ID в журнале) =="; wlan1 log 200 2>/dev/null </dev/null | grep -E '[[:space:]]ID[[:space:]]' | tail -n 1
+        echo; echo "== Интернет: 1.1.1.1 =="; wlan1 test 1.1.1.1 2>&1 </dev/null | tail -n 5
+        echo; echo "== Интернет: google.com =="; wlan1 test google.com 2>&1 </dev/null | tail -n 5
+        """;
+    public static string StripAnsi(string t) => Regex.Replace(t, "\x1B\\[[0-9;]*[A-Za-z]", "");
+    public static string Remaining(long sec) => sec >= 86400 ? $"{sec / 86400} д {sec % 86400 / 3600} ч" : sec >= 3600 ? $"{sec / 3600} ч {sec % 3600 / 60} мин" : sec >= 60 ? $"{sec / 60} мин {sec % 60} с" : $"{sec} с";
     public const string Signal = "wlan1-proxy-gui-refresh";
     // Лёгкий опрос: на роутер ничего устанавливать не нужно
     public const string StatusScript = """
@@ -15,6 +27,8 @@ static class Core
         echo "net=$(cat /etc/wlan1/.last 2>/dev/null)"
         for f in /etc/wlan1/*.conf; do [ -f "$f" ] && echo "p:$(basename "$f" .conf)=$(sed -n 's/^[[:space:]]*ssid=//p' "$f" | head -n1)"; done
         echo "listen=$(netstat -tlnp 2>/dev/null | awk '/3proxy/{print $4}' | tr '\n' ' ')"
+        echo "up=$(ip link show wlan1 2>/dev/null | grep -qE '<[^>]*[,<]UP[,>]' && echo 1)"
+        echo "timer=$(cat /tmp/wlan1-gui.timer.end 2>/dev/null)"; echo "now=$(date +%s)"
         echo "signal=$(echo "$l" | sed -n 's/^[[:space:]]*signal: //p')"
         echo "ip=$(ip -4 -o addr show dev wlan1 2>/dev/null | awk '{print $4}' | head -n1)"
         kill -0 "$(cat /var/run/wlan1-wpa.pid 2>/dev/null)" 2>/dev/null && echo on=1
@@ -48,12 +62,18 @@ static class Core
         var values = new Dictionary<string, string> { ["ssid"] = Get("ssid"), ["signal"] = Get("signal"), ["ip"] = Get("ip"), ["extip"] = ext, ["router"] = router.Address, ["proxy"] = proxies };
         var state = Color.Gray; string text;
         if (Get("missing") == "1") { state = Color.Red; text = "На роутере не найден wlan1"; }
-        else if (Get("on") != "1") text = $"wlan1 выключен\nРоутер: {router.Address}";
+        else if (Get("on") != "1") text = $"{(Get("up") == "1" ? "wlan1 отключён от сети (интерфейс поднят)" : "wlan1 выключен")}\nРоутер: {router.Address}";
         else
         {
             state = Get("inet") == "1" && Get("proxy") == "1" ? Color.LimeGreen : Color.Gold;
             text = $"{(Get("ssid") == "" ? "не подключено к сети" : Get("ssid"))} {Get("signal")}\nИнтернет: {(Get("inet") == "1" ? "есть" : "нет")}, прокси: {(Get("proxy") == "1" ? "работает" : "нет")}\nВнешний IP: {ext}\nIP wlan1: {Get("ip")}\nРоутер: {router.Address}{(proxies == "" ? "" : "\nПрокси:\n" + proxies)}";
         }
+        if (long.TryParse(Get("timer"), out var end) && long.TryParse(Get("now"), out var now) && end > now)
+        {
+            values["timer"] = Remaining(end - now);
+            if (Get("on") == "1") text += "\nТаймер: осталось " + values["timer"];
+        }
+        values["signal_dbm"] = Regex.Match(Get("signal"), "-?\\d+").Value;
         var net = Get("on") == "1" && Get("ssid") != "" ? Get("net") : "";
         return new Info(state, text, values, saved, net);
     }
@@ -111,6 +131,11 @@ public interface IHost
     Task Toggle(NetRow row);
     void OpenScan();
     void OpenSpeed();
+    string TimerInfo { get; }
+    Task ToggleTimer();
+    Task Disconnect();
+    Task PowerOff();
+    Task Check();
 }
 
 static class NetData
@@ -154,7 +179,9 @@ static class NetData
         {
             var ssid = SsidOf(p.Value);
             var times = log.Where(h => h.Event == "connected" && h.Time != null && (h.Net == ssid || h.Net == p.Key)).Select(h => h.Time).ToList();
-            var scan = cfg.ScanCache.FirstOrDefault(n => n[6].Trim().Equals(p.Value, StringComparison.OrdinalIgnoreCase));
-            return new NetRow(p.Key, ssid, ports.GetValueOrDefault(ssid, ""), scan?[1] ?? "", times.Count > 0 ? times.Max() : null, p.Key == s.Net);
+            var hex = Convert.ToHexString(Encoding.UTF8.GetBytes(ssid));
+            var scan = cfg.ScanCache.FirstOrDefault(n => n[6].Trim().Equals(hex, StringComparison.OrdinalIgnoreCase));
+            var signal = p.Key == s.Net ? s.Values.GetValueOrDefault("signal_dbm", "") : scan?[1] ?? "";
+            return new NetRow(p.Key, ssid, ports.GetValueOrDefault(ssid, ""), signal, times.Count > 0 ? times.Max() : null, p.Key == s.Net);
         }).OrderByDescending(r => r.Active).ThenByDescending(r => r.Last ?? DateTime.MinValue).ThenBy(r => r.Ssid).ToList();
 }

@@ -91,6 +91,8 @@ class Tray : ApplicationContext, IHost
         toggle.Click += async (_, _) => await Command(state == Color.Gray ? "on" : "off");
         m.Items.Add(toggle); UpdateToggle();
         m.Items.Add("Замер скорости…", null, (_, _) => OpenSpeed());
+        var timerItem = m.Items.Add(TimerInfo == null ? "Таймер…" : $"Отменить таймер ({TimerInfo})", null, async (_, _) => await ToggleTimer());
+        timerItem.Enabled = state == Color.LimeGreen || state == Color.Gold;
         var limit = DateTime.Now.AddDays(-cfg.RecentDays);
         Sub("Недавние сети", cfg.Recent.Where(r => r.Value > limit && saved.ContainsKey(r.Key)).OrderByDescending(r => r.Value).Select(r => r.Key));
         Sub("Сохранённые сети", saved.Keys.OrderBy(k => k));
@@ -181,7 +183,7 @@ class Tray : ApplicationContext, IHost
         try
         {
             Notify("wlan1", $"Выполняется wlan1 {name}…");
-            output = await router.Run($"wlan1 {name} </dev/null >/tmp/wlan1-gui.out 2>&1; tail -n 4 /tmp/wlan1-gui.out", 180);
+            output = await router.Run($"{(name == "off" ? Core.CancelTimer : "")}wlan1 {name} </dev/null >/tmp/wlan1-gui.out 2>&1; tail -n 4 /tmp/wlan1-gui.out", 180);
         }
         catch (Exception e) { output = e.Message; }
         finally { gate.Release(); }
@@ -197,7 +199,7 @@ class Tray : ApplicationContext, IHost
         try
         {
             var nets = await Core.Scan(router);
-            if (nets.Count > 0) { cfg.ScanCache = nets; cfg.Save(); }
+            if (nets.Count > 0) { cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
             return nets;
         }
         finally { gate.Release(); }
@@ -271,12 +273,41 @@ class Tray : ApplicationContext, IHost
     public void OpenSpeed()
     {
         if (lastInfo == null || state == Color.Gray || state == Color.Red) { MessageBox.Show("Сначала подключитесь к сети", "Замер скорости"); return; }
-        new SpeedForm(async report =>
+        new SpeedForm(async (pc, rt, report) =>
         {
             await gate.WaitAsync(); UpdateToggle();
-            try { return await Speed.Run(router, report); }
+            try { await Speed.Run(router, cfg.SpeedProxy.Trim(), pc, rt, report); }
             finally { gate.Release(); UpdateToggle(); }
         }).Show();
+    }
+
+    async Task Quiet(string script, int timeout = 60)
+    {
+        await gate.WaitAsync(); UpdateToggle();
+        try { await router.Run(script, timeout); }
+        catch (Exception e) { MessageBox.Show(e.Message); }
+        finally { gate.Release(); }
+        await Refresh(true);
+    }
+
+    public string TimerInfo => lastInfo != null && lastInfo.Values.TryGetValue("timer", out var t) && t != "" ? t : null;
+    public Task PowerOff() => Command("off");
+    public Task Disconnect() => Quiet(Core.CancelTimer + Core.DisconnectKeepUp);
+    public async Task ToggleTimer()
+    {
+        if (TimerInfo != null) { await Quiet(Core.CancelTimer); return; }
+        var sec = TimerForm.Ask();
+        if (sec > 0) await Quiet(Core.SetTimer(sec));
+    }
+    public async Task Check()
+    {
+        string text;
+        await gate.WaitAsync(); UpdateToggle();
+        try { text = Core.StripAnsi(await router.Run(Core.CheckScript, 120)); }
+        catch (Exception e) { text = e.Message; }
+        finally { gate.Release(); }
+        UpdateToggle();
+        new TextForm("Проверка подключения", text).Show();
     }
 
     // Один пункт «Включить / Выключить»: текст по последнему опросу, обновляется при открытии меню

@@ -17,8 +17,15 @@ static class Cli
           wlan1 --connect SSID [пароль]  подключиться (без пароля — сохранённая или открытая сеть)
           wlan1 --test                 проверить подключение к роутеру
           wlan1 --overlay              показать статус в оверлее
-          wlan1 --speed                замер скорости (LibreSpeed, на роутере через wlan1)
+          wlan1 --speed [--pc|--router]  замер скорости LibreSpeed (по умолчанию и там и там)
+          wlan1 --check                проверка: адрес, маскировка имени/MAC, интернет (1.1.1.1, google.com)
+          wlan1 --disconnect           отключиться от сети, не опуская интерфейс wlan1
+          wlan1 --timer 30m            выключить wlan1 через 30 с/м/ч/д (s, m, h, d); --timer cancel — отменить
           wlan1-gui.exe --tray         запуск сразу в трей (для автозагрузки)
+
+        Свои иконки трея: положите ok.png, noinet.png, off.png, error.png (PNG 256x256, с прозрачностью)
+        в папку icons рядом с программой — подхватятся при следующем запуске. Нет файла — берётся встроенная.
+        ok — всё работает, noinet — нет интернета или прокси, off — выключено, error — роутер недоступен.
 
         Код возврата: 0 — успех, интернет есть; 1 — нет интернета; 2 — wlan1 выключен; 3 — ошибка.
         Вывод в UTF-8.
@@ -78,12 +85,22 @@ static class Cli
         {
             case "--status": return await Report(json: a.Contains("--json"));
             case "--speed":
-                var r = await Speed.Run(router, (k, v) => { if (k == "status") Console.WriteLine(v); else Console.WriteLine($"{k}: {v}"); });
+                bool onlyPc = a.Contains("--pc"), onlyRt = a.Contains("--router");
+                await Speed.Run(router, cfg.SpeedProxy.Trim(), !onlyRt, !onlyPc, (k, v) => Console.WriteLine(k == "status" ? v : $"{k}: {v}"));
                 return 0;
+            case "--check": Console.WriteLine(Core.StripAnsi(await router.Run(Core.CheckScript, 120))); return 0;
+            case "--disconnect": await router.Run(Core.CancelTimer + Core.DisconnectKeepUp, 60); return await Changed();
+            case "--timer" when a.Length > 1:
+                if (a[1] == "cancel") { await router.Run(Core.CancelTimer); return await Changed(); }
+                var tm = Regex.Match(a[1], "^(\\d+)([smhd])$");
+                if (!tm.Success) throw new Exception("формат: --timer 30m (s, m, h, d) или --timer cancel");
+                long secs = long.Parse(tm.Groups[1].Value) * "smhd".Select((ch, k) => (ch, k)).Where(x => x.ch == tm.Groups[2].Value[0]).Select(x => new[] { 1L, 60, 3600, 86400 }[x.k]).First();
+                if (secs < 10 || secs > 365L * 86400) throw new Exception("от 10 секунд до 365 дней");
+                await router.Run(Core.SetTimer((int)secs)); return await Changed();
             case "--overlay": return await Report(overlay: true);
             case "--on": await On(a.ElementAtOrDefault(1) ?? ""); return await Changed();
             case "--off":
-                await router.Run("wlan1 off </dev/null >/dev/null 2>&1", 60);
+                await router.Run(Core.CancelTimer + "wlan1 off </dev/null >/dev/null 2>&1", 60);
                 EventSignal(); await Report(); return 0;
             case "--saved":
                 foreach (var n in (await Core.Status(router)).Saved.Keys) Console.WriteLine(n);

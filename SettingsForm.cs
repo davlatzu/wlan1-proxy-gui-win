@@ -107,9 +107,16 @@ class SettingsForm : Form
         {
             menu.Items.Clear();
             if (table.CurrentRow?.Tag is not NetRow r || !table.CurrentRow.Selected) { e.Cancel = true; return; }
-            menu.Items.Add(r.Active ? "Отключиться" : "Подключиться", null, async (_, _) => await host.Toggle(r));
+            if (!r.Active) menu.Items.Add("Подключиться", null, async (_, _) => await host.Toggle(r));
+            else
+            {
+                menu.Items.Add("Проверить подключение…", null, async (_, _) => await host.Check());
+                menu.Items.Add("Замер скорости…", null, (_, _) => host.OpenSpeed());
+                menu.Items.Add(host.TimerInfo == null ? "Таймер…" : $"Отменить таймер (осталось {host.TimerInfo})", null, async (_, _) => await host.ToggleTimer());
+                menu.Items.Add("Отключиться от сети (wlan1 остаётся включён)", null, async (_, _) => await host.Disconnect());
+                menu.Items.Add("Выключить wlan1 (интерфейс опускается)", null, async (_, _) => await host.PowerOff());
+            }
             menu.Items.Add("История подключений…", null, async (_, _) => await ShowHistory(r));
-            menu.Items.Add("Замер скорости…", null, (_, _) => host.OpenSpeed()).Enabled = r.Active;
         };
         tabs.SelectedIndexChanged += async (_, _) => { if (tabs.SelectedIndex == 0) await reload(); };
         Shown += async (_, _) => await reload();
@@ -123,6 +130,7 @@ class SettingsForm : Form
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
 
         var showAtStart = Add(main, "", new CheckBox { Text = "Открывать это окно при запуске программы", Checked = cfg.ShowWindow });
+        var speedProxy = Add(main, "Прокси для замера скорости с компьютера, хост:порт (пусто = адрес роутера:10800)", new TextBox { Text = cfg.SpeedProxy });
         var test = Add(main, "", new Button { Text = "Проверить подключение", Height = 32 });
         test.Click += async (_, _) =>
         {
@@ -246,7 +254,7 @@ class SettingsForm : Form
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         save.Click += async (_, _) =>
         {
-            cfg.ShowWindow = showAtStart.Checked;
+            cfg.ShowWindow = showAtStart.Checked; cfg.SpeedProxy = speedProxy.Text.Trim();
             cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
             cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
             cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked;
