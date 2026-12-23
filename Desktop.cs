@@ -10,7 +10,7 @@ static class Desktop
         set
         {
             using var k = Registry.CurrentUser.CreateSubKey(Run);
-            if (value) k.SetValue("wlan1-gui", $"\"{Environment.ProcessPath}\""); else k.DeleteValue("wlan1-gui", false);
+            if (value) k.SetValue("wlan1-gui", $"\"{Environment.ProcessPath}\" --tray"); else k.DeleteValue("wlan1-gui", false);
         }
     }
 

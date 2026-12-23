@@ -8,12 +8,14 @@ static class Program
     static int Main(string[] args)
     {
         // С параметрами работаем как консольная команда: значок в трее не создаётся
-        if (args.Length > 0) return Cli.Run(args);
+        bool hidden = args.Length == 1 && args[0] == "--tray";
+        if (args.Length > 0 && !hidden) return Cli.Run(args);
         using var one = new Mutex(true, "wlan1-proxy-gui", out bool first);
         if (!first) return 0;
+        if (Desktop.Autostart) Desktop.Autostart = true;   // обновить запись автозапуска (путь и --tray)
         ApplicationConfiguration.Initialize();
         try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "wlan1.cmd"), $"@\"%~dp0{Path.GetFileName(Environment.ProcessPath)}\" %*\r\n"); } catch { }
-        Application.Run(new Tray());
+        Application.Run(new Tray(hidden));
         return 0;
     }
 }
@@ -28,7 +30,7 @@ class Tray : ApplicationContext, IHost
     readonly Dictionary<Color, Icon> icons = new();
     string details = "Подключение…";
 
-    public Tray()
+    public Tray(bool hidden)
     {
         router = new Router(cfg);
         var menu = new ContextMenuStrip();
@@ -47,20 +49,18 @@ class Tray : ApplicationContext, IHost
         ThreadPool.RegisterWaitForSingleObject(new EventWaitHandle(false, EventResetMode.AutoReset, Core.Signal),
             (_, _) => ui.BeginInvoke(async () => await Refresh(true)), null, -1, false);
         var start = new System.Windows.Forms.Timer { Interval = 100 };
-        start.Tick += async (_, _) => { start.Dispose(); if (cfg.ShowWindow || cfg.Password == "") OpenMain(cfg.Password == "" ? 1 : 0); if (cfg.Password != "") await Refresh(true); };
+        start.Tick += async (_, _) => { start.Dispose(); if ((cfg.ShowWindow && !hidden) || cfg.Password == "") OpenMain(cfg.Password == "" ? 1 : 0); if (cfg.Password != "") await Refresh(true); };
         start.Start();
     }
 
+    // Иконки состояний: icons\<имя>.png рядом с программой, иначе встроенные
     Icon Colored(Color color)
     {
         if (icons.TryGetValue(color, out var ready)) return ready;
-        using var bmp = new Bitmap(typeof(Tray).Assembly.GetManifestResourceStream("icon.png"));
-        for (int y = 0; y < bmp.Height; y++)
-            for (int x = 0; x < bmp.Width; x++)
-            {
-                var p = bmp.GetPixel(x, y);   // перекрашиваем только жёлтый фон
-                if (p.R > 200 && p.G > 200 && p.R - p.B > 30) bmp.SetPixel(x, y, Color.FromArgb(p.A, color));
-            }
+        var name = IconNames.GetValueOrDefault(color, "off");
+        var custom = Path.Combine(AppContext.BaseDirectory, "icons", name + ".png");
+        using var stream = File.Exists(custom) ? File.OpenRead(custom) : typeof(Tray).Assembly.GetManifestResourceStream($"icons/{name}.png");
+        using var bmp = new Bitmap(stream);
         using var small = new Bitmap(bmp, 32, 32);
         return icons[color] = Icon.FromHandle(small.GetHicon());
     }
@@ -78,6 +78,7 @@ class Tray : ApplicationContext, IHost
     readonly Dictionary<string, string> saved = new();   // профиль -> SSID в hex
     Process overlay;
     Color state = Color.Gray;
+    static readonly Dictionary<Color, string> IconNames = new() { [Color.LimeGreen] = "ok", [Color.Gold] = "noinet", [Color.Red] = "error" };
 
     void Build(ContextMenuStrip m)
     {
@@ -89,6 +90,7 @@ class Tray : ApplicationContext, IHost
         toggle = new ToolStripMenuItem();
         toggle.Click += async (_, _) => await Command(state == Color.Gray ? "on" : "off");
         m.Items.Add(toggle); UpdateToggle();
+        m.Items.Add("Замер скорости…", null, (_, _) => OpenSpeed());
         var limit = DateTime.Now.AddDays(-cfg.RecentDays);
         Sub("Недавние сети", cfg.Recent.Where(r => r.Value > limit && saved.ContainsKey(r.Key)).OrderByDescending(r => r.Value).Select(r => r.Key));
         Sub("Сохранённые сети", saved.Keys.OrderBy(k => k));
@@ -265,6 +267,17 @@ class Tray : ApplicationContext, IHost
 
     public void OpenScan() => new ScanForm(Scan, Connect, cfg.ScanCache, Hex(values.GetValueOrDefault("ssid", "")),
         hex => cfg.History.Contains(hex) || cfg.Recent.Keys.Any(k => saved.GetValueOrDefault(k) == hex)).Show();
+
+    public void OpenSpeed()
+    {
+        if (lastInfo == null || state == Color.Gray || state == Color.Red) { MessageBox.Show("Сначала подключитесь к сети", "Замер скорости"); return; }
+        new SpeedForm(async report =>
+        {
+            await gate.WaitAsync(); UpdateToggle();
+            try { return await Speed.Run(router, report); }
+            finally { gate.Release(); UpdateToggle(); }
+        }).Show();
+    }
 
     // Один пункт «Включить / Выключить»: текст по последнему опросу, обновляется при открытии меню
     ToolStripMenuItem toggle;

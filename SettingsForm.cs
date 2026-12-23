@@ -12,12 +12,30 @@ class SettingsForm : Form
         ("timeout","Скрывать через, с (0 = никогда)"), ("no-click-close","Не закрывать кликом (да)"),
         ("keep-open","Не закрывать после ссылки (да)"), ("steal-focus","Забирать фокус (да)"),
         ("debug","Подробный лог Overlay (да)"), ("config","INI-файл Overlay") };
+    static readonly Dictionary<string, string[]> Choices = new()
+    {
+        ["corner"] = new[] { "top-left", "top-right", "bottom-left", "bottom-right", "center" },
+        ["image-pos"] = new[] { "top", "bottom", "left", "right", "wrap-left", "wrap-right", "title-left", "title-right" },
+    };
+    static readonly Dictionary<string, (int Min, int Max)> Ranges = new()
+    {
+        ["width"] = (150, 1200), ["height"] = (80, 800), ["x"] = (-5000, 20000), ["y"] = (-5000, 20000), ["margin"] = (0, 500),
+        ["padding"] = (0, 200), ["corner-radius"] = (0, 100), ["opacity"] = (0, 100), ["font-size"] = (6, 96), ["title-font-size"] = (6, 120),
+        ["image-width"] = (8, 2000), ["image-height"] = (8, 2000), ["timeout"] = (0, 3600),
+    };
+    const string Default = "(по умолчанию)";
     public static readonly string[] Switches = { "bold-title", "no-click-close", "keep-open", "steal-focus", "debug" };
 
     TabControl tabs;
     Func<Task> reload = () => Task.CompletedTask;
     public Task Reload() => reload();
     public void ShowTab(int i) { if (i < tabs.TabPages.Count) tabs.SelectedIndex = i; }
+
+    static void OnlyDigits(object sender, KeyPressEventArgs k)
+    {
+        bool minus = (sender as Control)?.Tag is true && k.KeyChar == '-';
+        if (!char.IsControl(k.KeyChar) && !char.IsDigit(k.KeyChar) && !minus) k.Handled = true;
+    }
 
     public SettingsForm(Settings cfg, Action<Dictionary<string, string>> testOverlay, IHost host, Func<Task> onSave)
     {
@@ -91,7 +109,7 @@ class SettingsForm : Form
             if (table.CurrentRow?.Tag is not NetRow r || !table.CurrentRow.Selected) { e.Cancel = true; return; }
             menu.Items.Add(r.Active ? "Отключиться" : "Подключиться", null, async (_, _) => await host.Toggle(r));
             menu.Items.Add("История подключений…", null, async (_, _) => await ShowHistory(r));
-            menu.Items.Add("Замер скорости (скоро)").Enabled = false;
+            menu.Items.Add("Замер скорости…", null, (_, _) => host.OpenSpeed()).Enabled = r.Active;
         };
         tabs.SelectedIndexChanged += async (_, _) => { if (tabs.SelectedIndex == 0) await reload(); };
         Shown += async (_, _) => await reload();
@@ -126,18 +144,36 @@ class SettingsForm : Form
         foreach (var (k, t) in Flags)
         {
             var row = grid.Rows[grid.Rows.Add(k, t, cfg.OverlayParams.GetValueOrDefault(k, ""))];
-            if (k.EndsWith("-color") || k.EndsWith("font-family")) row.Cells[3].Value = k.EndsWith("-color") ? "Палитра" : "Шрифт";
+            if (Choices.ContainsKey(k) || Switches.Contains(k))
+            {
+                var items = (Choices.TryGetValue(k, out var ch) ? ch : new[] { "да" }).Prepend(Default).ToArray();
+                var cell = new DataGridViewComboBoxCell { FlatStyle = FlatStyle.Flat };
+                cell.Items.AddRange(items); row.Cells[2] = cell;
+                var cur = cfg.OverlayParams.GetValueOrDefault(k, "");
+                if (Switches.Contains(k) && cur is "true" or "1") cur = "да";
+                cell.Value = items.Contains(cur) && cur != "" ? cur : Default;
+            }
+            if (k.EndsWith("-color") || k.EndsWith("font-family") || k is "image" or "config") row.Cells[3].Value = k.EndsWith("-color") ? "Палитра" : k.EndsWith("font-family") ? "Шрифт" : "Файл";
             else row.Cells[3] = new DataGridViewTextBoxCell();
             if (row.Cells[3] is DataGridViewTextBoxCell) row.Cells[3].ReadOnly = true;
         }
-        void Set(string key, string value) => grid.Rows.Cast<DataGridViewRow>().First(r => (string)r.Cells[0].Value == key).Cells[2].Value = value;
+        void Set(string key, string value)
+        {
+            var cell = grid.Rows.Cast<DataGridViewRow>().First(r => (string)r.Cells[0].Value == key).Cells[2];
+            cell.Value = value == "" && cell is DataGridViewComboBoxCell ? Default : value;
+        }
         grid.CellContentClick += (_, e) =>
         {
             if (e.RowIndex < 0 || e.ColumnIndex != 3 || grid.Rows[e.RowIndex].Cells[3] is not DataGridViewButtonCell) return;
             grid.EndEdit();
             var key = (string)grid.Rows[e.RowIndex].Cells[0].Value;
             var value = grid.Rows[e.RowIndex].Cells[2].Value as string ?? "";
-            if (key.EndsWith("-color"))
+            if (key is "image" or "config")
+            {
+                using var d = new OpenFileDialog { Filter = key == "image" ? "Изображения|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.ico|Все файлы|*.*" : "INI|*.ini|Все файлы|*.*" };
+                if (d.ShowDialog() == DialogResult.OK) Set(key, d.FileName);
+            }
+            else if (key.EndsWith("-color"))
             {
                 using var d = new ColorDialog { FullOpen = true };
                 try { d.Color = ColorTranslator.FromHtml(value); } catch { }
@@ -162,11 +198,30 @@ class SettingsForm : Form
             grid.EndEdit();
             grid.Rows[e.RowIndex].Cells[2].Value = defaults.GetValueOrDefault((string)grid.Rows[e.RowIndex].Cells[0].Value, "");
         };
+        grid.DataError += (_, e) => e.ThrowException = false;
+        grid.CellValidating += (_, e) =>
+        {
+            if (e.ColumnIndex != 2 || e.RowIndex < 0) return;
+            var key = (string)grid.Rows[e.RowIndex].Cells[0].Value; var text = e.FormattedValue as string ?? "";
+            string err = null;
+            if (text == "") { }
+            else if (Ranges.TryGetValue(key, out var r)) { if (!int.TryParse(text, out var n) || n < r.Min || n > r.Max) err = $"Допустимо целое число от {r.Min} до {r.Max}"; }
+            else if (key.EndsWith("-color") && !System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")) err = "Цвет в формате #RRGGBB";
+            if (err != null) { e.Cancel = true; MessageBox.Show(err + "\n(Esc — отменить ввод)", key); }
+        };
+        grid.EditingControlShowing += (_, e) =>
+        {
+            if (e.Control is not TextBox tb) return;
+            var key = grid.CurrentRow == null ? "" : (string)grid.CurrentRow.Cells[0].Value;
+            tb.KeyPress -= OnlyDigits; tb.Tag = Ranges.TryGetValue(key, out var r) ? r.Min < 0 : null;
+            if (Ranges.ContainsKey(key)) tb.KeyPress += OnlyDigits;
+        };
         Dictionary<string, string> Params()
         {
             grid.EndEdit();
             return grid.Rows.Cast<DataGridViewRow>()
                 .Select(r => (K: (string)r.Cells[0].Value, V: (r.Cells[2].Value as string ?? "").Trim()))
+                .Select(p => (p.K, V: p.V == Default ? "" : p.V))
                 .Where(p => p.V != "").ToDictionary(p => p.K, p => p.V);
         }
         var show = Add(ov, "", new Button { Text = "Проверить оверлей (40 секунд, закрывается кликом)", Height = 32 });

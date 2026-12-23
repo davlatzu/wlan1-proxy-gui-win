@@ -110,6 +110,7 @@ public interface IHost
     Task<List<HistRow>> LoadHistory();
     Task Toggle(NetRow row);
     void OpenScan();
+    void OpenSpeed();
 }
 
 static class NetData

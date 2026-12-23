@@ -17,6 +17,8 @@ static class Cli
           wlan1 --connect SSID [пароль]  подключиться (без пароля — сохранённая или открытая сеть)
           wlan1 --test                 проверить подключение к роутеру
           wlan1 --overlay              показать статус в оверлее
+          wlan1 --speed                замер скорости (LibreSpeed, на роутере через wlan1)
+          wlan1-gui.exe --tray         запуск сразу в трей (для автозагрузки)
 
         Код возврата: 0 — успех, интернет есть; 1 — нет интернета; 2 — wlan1 выключен; 3 — ошибка.
         Вывод в UTF-8.
@@ -75,6 +77,9 @@ static class Cli
         switch (command)
         {
             case "--status": return await Report(json: a.Contains("--json"));
+            case "--speed":
+                var r = await Speed.Run(router, (k, v) => { if (k == "status") Console.WriteLine(v); else Console.WriteLine($"{k}: {v}"); });
+                return 0;
             case "--overlay": return await Report(overlay: true);
             case "--on": await On(a.ElementAtOrDefault(1) ?? ""); return await Changed();
             case "--off":
