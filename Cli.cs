@@ -88,7 +88,9 @@ static class Cli
                 bool onlyPc = a.Contains("--pc"), onlyRt = a.Contains("--router");
                 await Speed.Run(router, cfg.SpeedProxy.Trim(), !onlyRt, !onlyPc, (k, v) => Console.WriteLine(k == "status" ? v : $"{k}: {v}"));
                 return 0;
-            case "--check": Console.WriteLine(Core.StripAnsi(await router.Run(Core.CheckScript, 120))); return 0;
+            case "--check":
+                foreach (var (title, cmd) in Core.CheckSteps) Console.WriteLine($"== {title} ==\n{Core.StripAnsi(await router.Run(cmd, 90)).Trim()}\n");
+                return 0;
             case "--disconnect": await router.Run(Core.CancelTimer + Core.DisconnectKeepUp, 60); return await Changed();
             case "--timer" when a.Length > 1:
                 if (a[1] == "cancel") { await router.Run(Core.CancelTimer); return await Changed(); }

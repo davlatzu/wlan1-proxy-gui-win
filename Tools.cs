@@ -1,10 +1,19 @@
-class TextForm : Form
+class ResultForm : Form
 {
-    public TextForm(string title, string text)
+    readonly TextBox box = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 10) };
+    public ResultForm(string title)
     {
-        Text = title; Width = 640; Height = 460; StartPosition = FormStartPosition.CenterScreen;
-        Controls.Add(new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 10), Text = text.Replace("\r", "").Replace("\n", Environment.NewLine) });
+        Text = title; Width = 680; Height = 480; StartPosition = FormStartPosition.CenterScreen;
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
+        var ok = new Button { Text = "OK", Width = 90, DialogResult = DialogResult.OK };
+        var copy = new Button { Text = "Копировать", Width = 110 };
+        copy.Click += (_, _) => { if (box.Text != "") Clipboard.SetText(box.Text); };
+        bar.Controls.Add(ok); bar.Controls.Add(copy);
+        Controls.Add(box); Controls.Add(bar);
+        AcceptButton = ok; CancelButton = ok;
+        Shown += (_, _) => { TopMost = true; TopMost = false; Activate(); };
     }
+    public void Append(string text) { if (!IsDisposed) box.AppendText(text.Replace("\r", "").Replace("\n", Environment.NewLine)); }
 }
 
 static class TimerForm

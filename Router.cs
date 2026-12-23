@@ -3,12 +3,13 @@ using System.Text;
 using System.Text.Json;
 using Renci.SshNet;
 
-public class Settings
+public partial class Settings
 {
     public string User { get; set; } = "root";
     public string Password { get; set; } = "";
     public string Addresses { get; set; } = "192.168.1.1:22";
     public string HostKey { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] public string LoadNote { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool NoSave { get; set; }
     public int PollSeconds { get; set; } = 60;
     public int RecentDays { get; set; } = 14;
@@ -22,20 +23,6 @@ public class Settings
     public HashSet<string> History { get; set; } = new();
     public Dictionary<string, string> OverlayParams { get; set; } = new() { ["timeout"] = "6", ["width"] = "360", ["height"] = "250" };
     public Dictionary<string, string> Commands { get; set; } = new();
-
-    static string FilePath => Path.Combine(AppContext.BaseDirectory, "settings.dat");
-    static string OldPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "wlan1-gui", "settings.dat");
-    // Весь файл зашифрован DPAPI: внутри пароли роутера и прокси
-    public static Settings Load()
-    {
-        try { return JsonSerializer.Deserialize<Settings>(ProtectedData.Unprotect(File.ReadAllBytes(File.Exists(FilePath) ? FilePath : OldPath), null, DataProtectionScope.CurrentUser)); }
-        catch { return new Settings(); }
-    }
-    public void Save()
-    {
-        if (NoSave) return;
-        File.WriteAllBytes(FilePath, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(this), null, DataProtectionScope.CurrentUser));
-    }
 }
 
 public sealed class Router : IDisposable

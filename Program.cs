@@ -44,6 +44,7 @@ class Tray : ApplicationContext, IHost
         timer.Interval = Math.Max(5, cfg.PollSeconds) * 1000;
         timer.Tick += async (_, _) => { if (gate.CurrentCount > 0) await Refresh(); };
         timer.Start();
+        if (cfg.LoadNote != null) icon.ShowBalloonTip(10000, "wlan1 — настройки", cfg.LoadNote, ToolTipIcon.Warning);
         // команда из CMD изменила состояние — обновиться сразу
         var ui = new Control(); _ = ui.Handle;
         ThreadPool.RegisterWaitForSingleObject(new EventWaitHandle(false, EventResetMode.AutoReset, Core.Signal),
@@ -152,7 +153,9 @@ class Tray : ApplicationContext, IHost
             var s = await Core.Status(router);
             saved.Clear(); foreach (var x in s.Saved) saved[x.Key] = x.Value;
             values = s.Values; lastInfo = s;
-            if (s.Net != "") { cfg.Recent[s.Net] = DateTime.Now; cfg.History.Add(Hex(values["ssid"])); cfg.Save(); }
+            if (s.Net != "") { cfg.Recent[s.Net] = DateTime.Now;
+                // на диск — только при новой сети или раз в 10 минут: реже запись, меньше риск при обрыве питания
+                if (cfg.History.Add(Hex(values["ssid"])) || DateTime.Now - lastSave > TimeSpan.FromMinutes(10)) { cfg.Save(); lastSave = DateTime.Now; } }
             Set(s.State, s.Text);
             if (router.KeyChanged)
             {
@@ -227,13 +230,14 @@ class Tray : ApplicationContext, IHost
         await Command("on " + name);
     }
 
+    DateTime lastSave = DateTime.Now;
     SettingsForm main;
     Info lastInfo;
 
     void OpenMain(int tab = 0)
     {
         if (main == null || main.IsDisposed) main = new SettingsForm(cfg, TestOverlay, this, Apply);
-        main.Show(); main.Activate(); main.ShowTab(tab);
+        main.Show(); main.Activate(); main.ShowTab(tab); _ = main.Reload();
     }
 
     async Task Apply()
@@ -301,13 +305,20 @@ class Tray : ApplicationContext, IHost
     }
     public async Task Check()
     {
-        string text;
+        var form = new ResultForm("Проверка подключения"); form.Show();
+        form.Append("Проверка запущена, это может занять до минуты…\n\n");
         await gate.WaitAsync(); UpdateToggle();
-        try { text = Core.StripAnsi(await router.Run(Core.CheckScript, 120)); }
-        catch (Exception e) { text = e.Message; }
-        finally { gate.Release(); }
-        UpdateToggle();
-        new TextForm("Проверка подключения", text).Show();
+        try
+        {
+            foreach (var (title, cmd) in Core.CheckSteps)
+            {
+                form.Append($"== {title} ==\n");
+                try { var t = Core.StripAnsi(await router.Run(cmd, 90)).Trim(); form.Append((t == "" ? "(нет данных)" : t) + "\n\n"); }
+                catch (Exception e) { form.Append("ошибка: " + e.Message + "\n\n"); }
+            }
+        }
+        finally { gate.Release(); UpdateToggle(); }
+        form.Append("Готово.");
     }
 
     // Один пункт «Включить / Выключить»: текст по последнему опросу, обновляется при открытии меню

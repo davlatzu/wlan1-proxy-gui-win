@@ -9,13 +9,14 @@ static class Core
     public const string CancelTimer = "kill $(cat /tmp/wlan1-gui.timer.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/wlan1-gui.timer.pid /tmp/wlan1-gui.timer.end; ";
     public static string SetTimer(int sec) => CancelTimer + $"nohup sh -c 'sleep {sec}; wlan1 off </dev/null >/dev/null 2>&1; rm -f /tmp/wlan1-gui.timer.pid /tmp/wlan1-gui.timer.end' >/dev/null 2>&1 & echo $! > /tmp/wlan1-gui.timer.pid; echo $(( $(date +%s) + {sec} )) > /tmp/wlan1-gui.timer.end";
     public const string DisconnectKeepUp = "wlan1 off </dev/null >/dev/null 2>&1; ip link set wlan1 up";
-    public const string CheckScript = """
-        echo "== Адрес wlan1 =="; ip -4 -o addr show dev wlan1 | awk '{print $4}'
-        echo; echo "== MAC wlan1 =="; cat /sys/class/net/wlan1/address
-        echo; echo "== Маскировка имени и MAC (последняя запись ID в журнале) =="; wlan1 log 200 2>/dev/null </dev/null | grep -E '[[:space:]]ID[[:space:]]' | tail -n 1
-        echo; echo "== Интернет: 1.1.1.1 =="; wlan1 test 1.1.1.1 2>&1 </dev/null | tail -n 5
-        echo; echo "== Интернет: google.com =="; wlan1 test google.com 2>&1 </dev/null | tail -n 5
-        """;
+    public static readonly (string Title, string Cmd)[] CheckSteps =
+    {
+        ("Адрес wlan1", "ip -4 -o addr show dev wlan1 | awk '{print $4}'"),
+        ("MAC wlan1", "cat /sys/class/net/wlan1/address"),
+        ("Маскировка имени и MAC (последняя запись ID в журнале)", "wlan1 log 200 </dev/null 2>/dev/null | grep -E '[[:space:]]ID[[:space:]]' | tail -n 1"),
+        ("Интернет: 1.1.1.1", "wlan1 test 1.1.1.1 </dev/null 2>&1 | tail -n 6"),
+        ("Интернет: google.com", "wlan1 test google.com </dev/null 2>&1 | tail -n 6"),
+    };
     public static string StripAnsi(string t) => Regex.Replace(t, "\x1B\\[[0-9;]*[A-Za-z]", "");
     public static string Remaining(long sec) => sec >= 86400 ? $"{sec / 86400} д {sec % 86400 / 3600} ч" : sec >= 3600 ? $"{sec / 3600} ч {sec % 3600 / 60} мин" : sec >= 60 ? $"{sec / 60} мин {sec % 60} с" : $"{sec} с";
     public const string Signal = "wlan1-proxy-gui-refresh";
