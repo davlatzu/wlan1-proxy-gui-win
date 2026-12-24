@@ -142,10 +142,10 @@ static class Core
             const double px = 96.0 / 72;
             int w = I("width", 360), pad = I("padding", 16), fs = I("font-size", 14), ts = I("title-font-size", 20);
             int line = I("line-height", 0) > 0 ? I("line-height", 0) : (int)Math.Ceiling(fs * px * 1.35);
-            int title = (int)Math.Ceiling(ts * px * 1.35) + 10;
+            int titleH = (int)Math.Ceiling(ts * px * 1.35) + 10;
             int cpl = Math.Max(8, (int)((w - 2 * pad) / (fs * px * 0.62)));
             int lines = p["text"].Split("<br>").Sum(l => Math.Max(1, (int)Math.Ceiling(l.Length / (double)cpl)));
-            p["height"] = Math.Clamp(2 * pad + title + lines * line + line / 2, 80, I("height", 250)).ToString();
+            p["height"] = Math.Clamp(2 * pad + titleH + lines * line + line / 2, 80, I("height", 250)).ToString();
         }
         p.Remove("auto-height"); p.Remove("line-height");
         p.TryAdd("corner", "bottom-right");
