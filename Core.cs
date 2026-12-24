@@ -80,9 +80,14 @@ static class Core
     }
 
     // строки: номер|сигнал|SSID|канал|ширина|защита|hex
-    public static async Task<List<string[]>> Scan(Router router, int secs) =>
-        (await router.Run($"rm -f /tmp/wlan1-scan.list; wlan1 scan {secs} </dev/null >/dev/null 2>&1; cat /tmp/wlan1-scan.list", secs + 80))
-            .Split('\n').Select(l => l.Split('|')).Where(a => a.Length == 7).ToList();
+    // Took — сколько секунд скрипт сканировал на самом роутере (проход доводится до конца, поэтому обычно больше запрошенного)
+    public static async Task<(List<string[]> Nets, int Took)> Scan(Router router, int secs)
+    {
+        var text = await router.Run($"rm -f /tmp/wlan1-scan.list; s=$(date +%s); wlan1 scan {secs} </dev/null >/dev/null 2>&1; echo \"#took=$(( $(date +%s) - s ))\"; cat /tmp/wlan1-scan.list", secs + 80);
+        var lines = text.Split('\n');
+        var took = lines.Where(l => l.StartsWith("#took=")).Select(l => int.TryParse(l[6..].Trim(), out var n) ? n : 0).FirstOrDefault();
+        return (lines.Select(l => l.Split('|')).Where(a => a.Length == 7).ToList(), took);
+    }
 
     public static string SsidFromHex(string hex)
     {
@@ -131,12 +136,16 @@ static class Core
         // высота по тексту: параметр height становится максимумом
         bool auto = p.GetValueOrDefault("auto-height", "да") != "нет";
         int I(string k, int d) => int.TryParse(p.GetValueOrDefault(k, ""), out var n) ? n : d;
-        int lh = I("line-height", 22);
         if (auto)
         {
-            int w = I("width", 360), pad = I("padding", 12), fs = I("font-size", 12), cpl = Math.Max(10, (int)((w - 2 * pad) / (fs * 0.55)));
+            // значения по умолчанию Overlay.exe: отступ 16, шрифт 14 пт, заголовок 20 пт; 1 пт = 96/72 px
+            const double px = 96.0 / 72;
+            int w = I("width", 360), pad = I("padding", 16), fs = I("font-size", 14), ts = I("title-font-size", 20);
+            int line = I("line-height", 0) > 0 ? I("line-height", 0) : (int)Math.Ceiling(fs * px * 1.35);
+            int title = (int)Math.Ceiling(ts * px * 1.35) + 10;
+            int cpl = Math.Max(8, (int)((w - 2 * pad) / (fs * px * 0.62)));
             int lines = p["text"].Split("<br>").Sum(l => Math.Max(1, (int)Math.Ceiling(l.Length / (double)cpl)));
-            p["height"] = Math.Clamp(2 * pad + (int)(lh * 1.6) + lines * lh, 80, I("height", 250)).ToString();
+            p["height"] = Math.Clamp(2 * pad + title + lines * line + line / 2, 80, I("height", 250)).ToString();
         }
         p.Remove("auto-height"); p.Remove("line-height");
         p.TryAdd("corner", "bottom-right");
@@ -163,6 +172,7 @@ public interface IHost
     Task Toggle(NetRow row);
     void OpenScan();
     void OpenSpeed();
+    int LastScanSecs { get; }
     event Action<Op> OpChanged;
     Op CurrentOp { get; }
     NetRow InfoFor(string hex);

@@ -1,7 +1,7 @@
 class SettingsForm : Form
 {
     static readonly (string Key, string Text)[] Flags = {
-        ("title","Заголовок (шаблон)"), ("text","Текст (шаблон)"), ("width","Ширина, px"), ("height","Высота, px (максимум при автовысоте)"), ("auto-height","Автовысота по тексту (по умолчанию да)"), ("line-height","Высота строки для автовысоты, px (по умолчанию 22)"),
+        ("title","Заголовок (шаблон)"), ("text","Текст (шаблон)"), ("width","Ширина, px"), ("height","Высота, px (максимум при автовысоте)"), ("auto-height","Автовысота по тексту (по умолчанию да)"), ("line-height","Высота строки для автовысоты, px (по умолчанию по размеру шрифта)"),
         ("corner","Угол: top-left, top-right, bottom-left, bottom-right, center"), ("x","X, px"), ("y","Y, px"),
         ("margin","Отступ от края, px"), ("padding","Внутренний отступ, px"), ("corner-radius","Скругление углов, px"),
         ("bg-color","Цвет фона"), ("text-color","Цвет текста"), ("title-color","Цвет заголовка (пусто = по состоянию)"),
@@ -129,7 +129,7 @@ class SettingsForm : Form
             new TextBox { Multiline = true, Height = 100, ScrollBars = ScrollBars.Vertical, Text = cfg.Addresses.Replace("\r", "").Replace("\n", Environment.NewLine) });
         var poll = Num(main, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
-        var scanSecs = Num(main, "Время сканирования эфира, секунд (по умолчанию 10)", cfg.ScanSeconds, 3, 120);
+        var scanSecs = Num(main, "Время сканирования эфира, секунд (по умолчанию 10; скрипт доводит начатый проход до конца, фактически дольше)", cfg.ScanSeconds, 3, 120);
         var seenDays = Num(main, "Хранить ранее обнаруженные сети, дней (по умолчанию 30)", cfg.SeenDays, 1, 365);
 
         var showAtStart = Add(main, "", new CheckBox { Text = "Открывать это окно при запуске программы", Checked = cfg.ShowWindow });

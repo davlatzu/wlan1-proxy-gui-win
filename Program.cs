@@ -210,7 +210,7 @@ class Tray : ApplicationContext, IHost
         await gate.WaitAsync();
         try
         {
-            var nets = await Core.Scan(router, cfg.ScanSeconds);
+            var (nets, took) = await Core.Scan(router, cfg.ScanSeconds); LastScanSecs = took;
             if (nets.Count > 0) { UpdateSeen(nets, await Core.Archive(router)); cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
             return nets;
         }
@@ -255,6 +255,7 @@ class Tray : ApplicationContext, IHost
     DateTime lastSave = DateTime.Now;
     SettingsForm main;
     List<NetRow> netCache;
+    public int LastScanSecs { get; private set; }
     DateTime lastNotify = DateTime.MinValue;
     public event Action<Op> OpChanged;
     public Op CurrentOp { get; private set; } = new(false, "", false, "");

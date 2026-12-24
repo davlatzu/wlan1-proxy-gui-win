@@ -82,11 +82,12 @@ class ScanForm : Form
         {
             again.Enabled = false; radar.Visible = true;
             status.Set(new Op(true, $"Сканирование эфира (по настройкам {scanSecs} с)…", false, ""));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var nets = await scan();
                 if (IsDisposed) return;
-                Render(nets); status.Set(new Op(false, $"Найдено сетей: {nets.Count}", false, ""));
+                Render(nets); status.Set(new Op(false, $"Найдено сетей: {nets.Count} · скан на роутере {host.LastScanSecs} с (запрошено {scanSecs} с), всего {(int)sw.Elapsed.TotalSeconds} с", false, ""));
             }
             catch (Exception e) { if (IsDisposed) return; status.Set(new Op(false, "Ошибка сканирования: " + e.Message, true, e.ToString())); }
             again.Enabled = true; radar.Visible = false;
