@@ -80,9 +80,28 @@ static class Core
     }
 
     // строки: номер|сигнал|SSID|канал|ширина|защита|hex
-    public static async Task<List<string[]>> Scan(Router router) =>
-        (await router.Run("rm -f /tmp/wlan1-scan.list; wlan1 scan </dev/null >/dev/null 2>&1; cat /tmp/wlan1-scan.list", 90))
+    public static async Task<List<string[]>> Scan(Router router, int secs) =>
+        (await router.Run($"rm -f /tmp/wlan1-scan.list; wlan1 scan {secs} </dev/null >/dev/null 2>&1; cat /tmp/wlan1-scan.list", secs + 80))
             .Split('\n').Select(l => l.Split('|')).Where(a => a.Length == 7).ToList();
+
+    public static string SsidFromHex(string hex)
+    {
+        try { return Regex.IsMatch(hex, "^([0-9a-fA-F]{2})+$") ? Encoding.UTF8.GetString(Convert.FromHexString(hex)) : hex; } catch { return hex; }
+    }
+
+    // Архив сканов самого скрипта на роутере: hex|виден|сигнал|канал|ширина|подключались|виден(epoch)|подключались(epoch)
+    public static async Task<List<SeenNet>> Archive(Router router)
+    {
+        var text = await router.Run("""d=$(grep -m1 '^SYNC_DIR=' /usr/lib/wlan1-lib.sh | cut -d= -f2- | sed 's/[[:space:]]*#.*//' | tr -d "\"'"); cat "$d/scan-archive.txt" 2>/dev/null""");
+        var list = new List<SeenNet>();
+        foreach (var l in text.Split('\n'))
+        {
+            var f = l.Trim().Split('|');
+            if (f.Length < 7 || f[0] == "" || !long.TryParse(f[6], out var epoch) || epoch <= 0) continue;
+            list.Add(new SeenNet { Hex = f[0].ToLowerInvariant(), Ssid = SsidFromHex(f[0]), Signal = int.TryParse(f[2], out var s) ? s : 0, Channel = f[3], Width = f[4], Sec = "?", Last = DateTimeOffset.FromUnixTimeSeconds(epoch).LocalDateTime });
+        }
+        return list;
+    }
 
     public static async Task<string> SaveProfile(Router router, Dictionary<string, string> saved, string ssid, string hex, string pass)
     {
@@ -109,6 +128,17 @@ static class Core
         var p = new Dictionary<string, string>(test ?? cfg.OverlayParams);
         p["title"] = p.TryGetValue("title", out var tt) ? Fill(values, tt, Safe) : Safe(title);
         p["text"] = p.TryGetValue("text", out var tx) ? Fill(values, tx, Safe) : Safe(text);
+        // высота по тексту: параметр height становится максимумом
+        bool auto = p.GetValueOrDefault("auto-height", "да") != "нет";
+        int I(string k, int d) => int.TryParse(p.GetValueOrDefault(k, ""), out var n) ? n : d;
+        int lh = I("line-height", 22);
+        if (auto)
+        {
+            int w = I("width", 360), pad = I("padding", 12), fs = I("font-size", 12), cpl = Math.Max(10, (int)((w - 2 * pad) / (fs * 0.55)));
+            int lines = p["text"].Split("<br>").Sum(l => Math.Max(1, (int)Math.Ceiling(l.Length / (double)cpl)));
+            p["height"] = Math.Clamp(2 * pad + (int)(lh * 1.6) + lines * lh, 80, I("height", 250)).ToString();
+        }
+        p.Remove("auto-height"); p.Remove("line-height");
         p.TryAdd("corner", "bottom-right");
         p.TryAdd("title-color", $"#{state.R:x2}{state.G:x2}{state.B:x2}");
         if (test != null) { p["timeout"] = "40"; p.Remove("no-click-close"); p.Remove("keep-open"); }
@@ -122,7 +152,8 @@ static class Core
     }
 }
 
-public record NetRow(string Profile, string Ssid, string Port, string Signal, DateTime? Last, bool Active);
+public record NetRow(string Profile, string Ssid, string Port, string Signal, DateTime? Last, bool Active, bool? Trusted, string Identity);
+public record Op(bool Busy, string Text, bool Error, string Details);
 public record HistRow(DateTime? Time, string Raw, string Net, string Signal, string Ip, string Event);
 
 public interface IHost
@@ -132,6 +163,10 @@ public interface IHost
     Task Toggle(NetRow row);
     void OpenScan();
     void OpenSpeed();
+    event Action<Op> OpChanged;
+    Op CurrentOp { get; }
+    NetRow InfoFor(string hex);
+    List<(string[] Net, DateTime Seen)> SeenNets(HashSet<string> visible);
     string TimerInfo { get; }
     Task ToggleTimer();
     Task Disconnect();
@@ -147,19 +182,32 @@ static class NetData
         l=$(grep -m1 '^LOG_FILE=' /usr/bin/wlan1 | cut -d= -f2- | sed 's/[[:space:]]*#.*//' | tr -d "\"'")
         echo '#ports'; cat "$p" 2>/dev/null
         echo '#log'; tail -n 3000 "$l" 2>/dev/null
+        d=$(grep -m1 '^SYNC_DIR=' /usr/lib/wlan1-lib.sh | cut -d= -f2- | sed 's/[[:space:]]*#.*//' | tr -d "\"'")
+        echo '#nets'
+        for f in "$d"/*-trusted.txt "$d"/*-not_trusted.txt; do
+          [ -f "$f" ] || continue
+          b=$(basename "$f" .txt)
+          case "$b" in *-not_trusted) n=${b%-not_trusted}; t=no;; *) n=${b%-trusted}; t=yes;; esac
+          echo "$n|$t|$(sed -n 's/^Личность в сети:[[:space:]]*//p' "$f" | head -n1)"
+        done
         """;
 
-    public static async Task<(Dictionary<string, string> Ports, List<HistRow> Log)> Load(Router router)
+    public static async Task<(Dictionary<string, string> Ports, List<HistRow> Log, Dictionary<string, (bool Trusted, string Identity)> Meta)> Load(Router router)
     {
-        var ports = new Dictionary<string, string>(); var log = new List<HistRow>(); var section = "";
+        var ports = new Dictionary<string, string>(); var log = new List<HistRow>(); var meta = new Dictionary<string, (bool, string)>(); var section = "";
         foreach (var raw in (await router.Run(Script)).Split('\n'))
         {
             var line = raw.TrimEnd('\r');
-            if (line is "#ports" or "#log") { section = line; continue; }
+            if (line is "#ports" or "#log" or "#nets") { section = line; continue; }
             if (section == "#ports")
             {
                 int i = line.LastIndexOf(" - ");
                 if (!line.TrimStart().StartsWith('#') && i > 0) ports[line[..i].Trim()] = line[(i + 3)..].Trim();
+            }
+            else if (section == "#nets")
+            {
+                var f = line.Split('|', 3);
+                if (f.Length == 3) meta[f[0]] = (f[1] == "yes", f[2].Trim());
             }
             else if (section == "#log")
             {
@@ -169,13 +217,13 @@ static class NetData
                 log.Add(new HistRow(t, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value, m.Groups[5].Value));
             }
         }
-        return (ports, log);
+        return (ports, log, meta);
     }
 
     static string SsidOf(string value) =>
         Regex.IsMatch(value, "^([0-9a-fA-F]{2})+$") ? Encoding.UTF8.GetString(Convert.FromHexString(value)) : value.Trim('"');
 
-    public static List<NetRow> Networks(Info s, Settings cfg, Dictionary<string, string> ports, List<HistRow> log) =>
+    public static List<NetRow> Networks(Info s, Settings cfg, Dictionary<string, string> ports, List<HistRow> log, Dictionary<string, (bool Trusted, string Identity)> meta) =>
         s.Saved.Select(p =>
         {
             var ssid = SsidOf(p.Value);
@@ -183,6 +231,7 @@ static class NetData
             var hex = Convert.ToHexString(Encoding.UTF8.GetBytes(ssid));
             var scan = cfg.ScanCache.FirstOrDefault(n => n[6].Trim().Equals(hex, StringComparison.OrdinalIgnoreCase));
             var signal = p.Key == s.Net ? s.Values.GetValueOrDefault("signal_dbm", "") : scan?[1] ?? "";
-            return new NetRow(p.Key, ssid, ports.GetValueOrDefault(ssid, ""), signal, times.Count > 0 ? times.Max() : null, p.Key == s.Net);
+            return new NetRow(p.Key, ssid, ports.GetValueOrDefault(ssid, ""), signal, times.Count > 0 ? times.Max() : null, p.Key == s.Net,
+                meta.TryGetValue(p.Key, out var m) ? m.Trusted : null, meta.TryGetValue(p.Key, out var m2) ? m2.Identity : "");
         }).OrderByDescending(r => r.Active).ThenByDescending(r => r.Last ?? DateTime.MinValue).ThenBy(r => r.Ssid).ToList();
 }

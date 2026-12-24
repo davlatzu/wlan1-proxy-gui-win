@@ -37,3 +37,55 @@ static class TimerForm
         return 0;
     }
 }
+
+// Полоса состояния операции: вращающийся индикатор, отсчёт секунд, ошибка; клик по ошибке — подробности
+class StatusBar : Control
+{
+    readonly System.Windows.Forms.Timer timer = new() { Interval = 50 };
+    Op op = new(false, "", false, "");
+    DateTime start, changed;
+    float angle;
+
+    public StatusBar()
+    {
+        DoubleBuffered = true; Height = 30;
+        timer.Tick += (_, _) =>
+        {
+            angle = (angle + 14) % 360;
+            if (!op.Busy && !op.Error && op.Text != "" && DateTime.Now - changed > TimeSpan.FromSeconds(20)) { op = new(false, "", false, ""); timer.Stop(); }
+            Invalidate();
+        };
+        Click += (_, _) =>
+        {
+            if (op.Busy || op.Details == "") return;
+            var f = new ResultForm("Подробности"); f.Show(); f.Append(op.Details);
+        };
+    }
+
+    public void Set(Op o)
+    {
+        if (o.Busy && (!op.Busy || op.Text != o.Text)) start = DateTime.Now;
+        op = o; changed = DateTime.Now;
+        Cursor = o.Details != "" && !o.Busy ? Cursors.Hand : Cursors.Default;
+        if (o.Busy || o.Text != "") timer.Start();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(op.Text == "" ? SystemColors.Control : op.Error ? Color.FromArgb(253, 231, 231) : op.Busy ? Color.FromArgb(232, 240, 254) : Color.FromArgb(230, 244, 234));
+        if (op.Text == "") return;
+        int x = 10;
+        if (op.Busy)
+        {
+            using var pen = new Pen(Color.FromArgb(40, 110, 220), 3) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round };
+            g.DrawArc(pen, 10, (Height - 16) / 2, 16, 16, angle, 250);
+            x = 36;
+        }
+        var text = op.Busy ? $"{op.Text} {(int)(DateTime.Now - start).TotalSeconds} с" : op.Text + (op.Details != "" && op.Error ? "   (щёлкните — подробности)" : "");
+        TextRenderer.DrawText(g, text, Font, new Rectangle(x, 0, Width - x - 6, Height), op.Error ? Color.FromArgb(150, 20, 20) : Color.Black,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+    protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }
+}

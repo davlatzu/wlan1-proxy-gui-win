@@ -17,6 +17,9 @@ public partial class Settings
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
     public bool Muted { get; set; }
+    public int ScanSeconds { get; set; } = 10;
+    public int SeenDays { get; set; } = 30;
+    [System.Text.Json.Serialization.JsonIgnore] public Dictionary<string, SeenNet> Seen { get; set; } = new();
     public string SpeedProxy { get; set; } = "";
     public bool ShowWindow { get; set; } = true;
     public List<string[]> ScanCache { get; set; } = new();
@@ -122,3 +125,5 @@ public sealed class Router : IDisposable
     }
     public void Dispose() => ssh?.Dispose();
 }
+
+public class SeenNet { public string Hex, Ssid, Channel, Width, Sec; public int Signal; public DateTime Last; }

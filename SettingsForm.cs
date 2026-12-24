@@ -1,7 +1,7 @@
 class SettingsForm : Form
 {
     static readonly (string Key, string Text)[] Flags = {
-        ("title","Заголовок (шаблон)"), ("text","Текст (шаблон)"), ("width","Ширина, px"), ("height","Высота, px"),
+        ("title","Заголовок (шаблон)"), ("text","Текст (шаблон)"), ("width","Ширина, px"), ("height","Высота, px (максимум при автовысоте)"), ("auto-height","Автовысота по тексту (по умолчанию да)"), ("line-height","Высота строки для автовысоты, px (по умолчанию 22)"),
         ("corner","Угол: top-left, top-right, bottom-left, bottom-right, center"), ("x","X, px"), ("y","Y, px"),
         ("margin","Отступ от края, px"), ("padding","Внутренний отступ, px"), ("corner-radius","Скругление углов, px"),
         ("bg-color","Цвет фона"), ("text-color","Цвет текста"), ("title-color","Цвет заголовка (пусто = по состоянию)"),
@@ -14,6 +14,7 @@ class SettingsForm : Form
         ("debug","Подробный лог Overlay (да)"), ("config","INI-файл Overlay") };
     static readonly Dictionary<string, string[]> Choices = new()
     {
+        ["auto-height"] = new[] { "да", "нет" },
         ["corner"] = new[] { "top-left", "top-right", "bottom-left", "bottom-right", "center" },
         ["image-pos"] = new[] { "top", "bottom", "left", "right", "wrap-left", "wrap-right", "title-left", "title-right" },
     };
@@ -21,7 +22,7 @@ class SettingsForm : Form
     {
         ["width"] = (150, 1200), ["height"] = (80, 800), ["x"] = (-5000, 20000), ["y"] = (-5000, 20000), ["margin"] = (0, 500),
         ["padding"] = (0, 200), ["corner-radius"] = (0, 100), ["opacity"] = (0, 100), ["font-size"] = (6, 96), ["title-font-size"] = (6, 120),
-        ["image-width"] = (8, 2000), ["image-height"] = (8, 2000), ["timeout"] = (0, 3600),
+        ["image-width"] = (8, 2000), ["image-height"] = (8, 2000), ["timeout"] = (0, 3600), ["line-height"] = (10, 60),
     };
     const string Default = "(по умолчанию)";
     public static readonly string[] Switches = { "bold-title", "no-click-close", "keep-open", "steal-focus", "debug" };
@@ -58,7 +59,7 @@ class SettingsForm : Form
         // ---- первая вкладка: список сетей
         var tabNets = new TabPage("Сети"); tabs.TabPages.Add(tabNets);
         var table = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, RowHeadersVisible = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
-        foreach (var (c, w) in new[] { ("", 25), ("Сеть", 200), ("Порт", 60), ("Сигнал", 60), ("Последнее подключение", 140) })
+        foreach (var (c, w) in new[] { ("", 25), ("Сеть", 150), ("Порт", 50), ("Сигнал", 50), ("Доверие", 80), ("Личность в сети (последняя)", 230), ("Последнее подключение", 120) })
             table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = c, FillWeight = w, SortMode = DataGridViewColumnSortMode.NotSortable });
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4) };
         Button Btn(string t) { var b = new Button { Text = t, AutoSize = true }; bar.Controls.Add(b); return b; }
@@ -83,7 +84,7 @@ class SettingsForm : Form
             table.Rows.Clear();
             foreach (var r in rows)
             {
-                var i = table.Rows.Add(r.Active ? "✓" : "", r.Ssid, r.Port, r.Signal == "" ? "—" : r.Signal, r.Last?.ToString("dd.MM.yyyy HH:mm") ?? "—");
+                var i = table.Rows.Add(r.Active ? "✓" : "", r.Ssid, r.Port, r.Signal == "" ? "—" : r.Signal, r.Trusted == true ? "доверенная" : r.Trusted == false ? "нет" : "—", r.Identity is null or "" ? "—" : r.Identity, r.Last?.ToString("dd.MM.yyyy HH:mm") ?? "—");
                 table.Rows[i].Tag = r;
                 if (r.Active) { table.Rows[i].DefaultCellStyle.BackColor = Color.FromArgb(200, 240, 200); table.Rows[i].DefaultCellStyle.Font = new Font(table.Font, FontStyle.Bold); }
             }
@@ -128,6 +129,8 @@ class SettingsForm : Form
             new TextBox { Multiline = true, Height = 100, ScrollBars = ScrollBars.Vertical, Text = cfg.Addresses.Replace("\r", "").Replace("\n", Environment.NewLine) });
         var poll = Num(main, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
+        var scanSecs = Num(main, "Время сканирования эфира, секунд (по умолчанию 10)", cfg.ScanSeconds, 3, 120);
+        var seenDays = Num(main, "Хранить ранее обнаруженные сети, дней (по умолчанию 30)", cfg.SeenDays, 1, 365);
 
         var showAtStart = Add(main, "", new CheckBox { Text = "Открывать это окно при запуске программы", Checked = cfg.ShowWindow });
         var speedProxy = Add(main, "Прокси для замера скорости с компьютера, хост:порт (пусто = адрес роутера:10800)", new TextBox { Text = cfg.SpeedProxy });
@@ -245,8 +248,14 @@ class SettingsForm : Form
         var copy = Add(cmd, "", new Button { Text = "Копировать всю справку", Height = 30 });
         copy.Click += (_, _) => Clipboard.SetText(help.Text);
 
-        var save = new Button { Text = "Сохранить", Dock = DockStyle.Bottom, Height = 34 };
-        Controls.Add(tabs); Controls.Add(save);
+        var save = new Button { Text = "Сохранить", Dock = DockStyle.Fill };
+        var opBar = new StatusBar { Dock = DockStyle.Fill }; opBar.Set(host.CurrentOp);
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 66, ColumnCount = 1, RowCount = 2 };
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        bottom.Controls.Add(opBar, 0, 0); bottom.Controls.Add(save, 0, 1);
+        Controls.Add(tabs); Controls.Add(bottom);
+        Action<Op> onOp = o => { if (!IsDisposed) opBar.Set(o); };
+        host.OpChanged += onOp; Disposed += (_, _) => host.OpChanged -= onOp;
         var version = new LinkLabel { Text = "v" + typeof(SettingsForm).Assembly.GetName().Version.ToString(3), AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
         Controls.Add(version); version.BringToFront();
         Load += (_, _) => version.Location = new Point(ClientSize.Width - version.Width - 8, 4);
@@ -254,7 +263,7 @@ class SettingsForm : Form
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         save.Click += async (_, _) =>
         {
-            cfg.ShowWindow = showAtStart.Checked; cfg.SpeedProxy = speedProxy.Text.Trim();
+            cfg.ShowWindow = showAtStart.Checked; cfg.ScanSeconds = (int)scanSecs.Value; cfg.SeenDays = (int)seenDays.Value; cfg.SpeedProxy = speedProxy.Text.Trim();
             cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
             cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
             cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked;

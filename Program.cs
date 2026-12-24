@@ -118,13 +118,14 @@ class Tray : ApplicationContext, IHost
 
     Dictionary<string, string> values = new();   // подстановки для шаблонов
 
-    void Notify(string title, string text, Dictionary<string, string> test = null)
+    void Notify(string title, string text, Dictionary<string, string> test = null, Color? tint = null)
     {
         if (cfg.Muted && test == null) return;
         try { overlay?.Kill(); } catch { }
         try
         {
-            overlay = Core.Overlay(cfg, values, state, title, text, test);
+            lastNotify = DateTime.Now;
+            overlay = Core.Overlay(cfg, values, tint ?? state, title, text, test);
             if (overlay == null) icon.ShowBalloonTip(6000, title, text, ToolTipIcon.None);
             else _ = Desktop.KeepAboveTaskbar(overlay.Id);
         }
@@ -181,18 +182,26 @@ class Tray : ApplicationContext, IHost
 
     async Task Command(string name)
     {
+        SetOp(true, name == "off" ? "Выключение wlan1…" : name == "on" ? "Включение wlan1…" : $"Подключение к {name[3..]}…");
         await gate.WaitAsync();
-        string output = "";
-        try
-        {
-            Notify("wlan1", $"Выполняется wlan1 {name}…");
-            output = await router.Run($"{(name == "off" ? Core.CancelTimer : "")}wlan1 {name} </dev/null >/tmp/wlan1-gui.out 2>&1; tail -n 4 /tmp/wlan1-gui.out", 180);
-        }
+        string output;
+        try { output = await router.Run($"{(name == "off" ? Core.CancelTimer : "")}wlan1 {name} </dev/null >/tmp/wlan1-gui.out 2>&1; tail -n 6 /tmp/wlan1-gui.out", 180); }
         catch (Exception e) { output = e.Message; }
         finally { gate.Release(); }
         UpdateToggle();
-        await Refresh(true);
-        if (name != "off" && state != Color.LimeGreen) MessageBox.Show(details + "\n\n" + output, "wlan1 " + name);
+        await Refresh(false);
+        bool ok = name == "off" ? state == Color.Gray : state == Color.LimeGreen || state == Color.Gold;
+        if (ok)
+        {
+            SetOp(false, name == "off" ? "wlan1 выключен" : state == Color.Gold ? "Подключено, но нет интернета или прокси" : "✓ " + Head(details));
+            if (DateTime.Now - lastNotify > TimeSpan.FromSeconds(2)) Notify("wlan1", details);
+        }
+        else
+        {
+            var err = ShortError(output);
+            SetOp(false, err, true, output);
+            Notify("wlan1 — ошибка", err, null, Color.Red);
+        }
     }
 
     // строки: номер|сигнал|SSID|канал|ширина|защита|hex
@@ -201,11 +210,24 @@ class Tray : ApplicationContext, IHost
         await gate.WaitAsync();
         try
         {
-            var nets = await Core.Scan(router);
-            if (nets.Count > 0) { cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
+            var nets = await Core.Scan(router, cfg.ScanSeconds);
+            if (nets.Count > 0) { UpdateSeen(nets, await Core.Archive(router)); cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
             return nets;
         }
         finally { gate.Release(); }
+    }
+
+    void UpdateSeen(List<string[]> nets, List<SeenNet> archive)
+    {
+        foreach (var a in archive)
+            if (!cfg.Seen.TryGetValue(a.Hex, out var cur) || a.Last > cur.Last) { a.Sec = cur?.Sec ?? "?"; cfg.Seen[a.Hex] = a; }
+        foreach (var n in nets)
+        {
+            var hex = n[6].Trim().ToLowerInvariant(); if (hex == "") continue;
+            cfg.Seen[hex] = new SeenNet { Hex = hex, Ssid = n[2], Signal = int.TryParse(n[1], out var sg) ? sg : 0, Channel = n[3], Width = n[4], Sec = n[5], Last = DateTime.Now };
+        }
+        var limit = DateTime.Now.AddDays(-cfg.SeenDays);
+        foreach (var k in cfg.Seen.Where(x => x.Value.Last < limit).Select(x => x.Key).ToList()) cfg.Seen.Remove(k);
     }
 
     async Task Connect(string[] net)
@@ -219,9 +241,9 @@ class Tray : ApplicationContext, IHost
         var pass = "";
         if (sec != "open")
         {
-            pass = ScanForm.AskPassword(net[2]);
+            pass = ScanForm.AskPassword(net[2], sec == "?");
             if (pass == null) return;
-            if (pass.Length < 8 || pass.Length > 64 || pass.Contains('\n')) { MessageBox.Show("Пароль WPA: 8–63 символа или 64 hex"); return; }
+            if ((pass.Length > 0 || sec != "?") && (pass.Length < 8 || pass.Length > 64 || pass.Contains('\n'))) { MessageBox.Show("Пароль WPA: 8–63 символа или 64 hex"); return; }
         }
         await gate.WaitAsync();
         try { name = await Core.SaveProfile(router, saved, net[2], hex, pass); }
@@ -232,6 +254,24 @@ class Tray : ApplicationContext, IHost
 
     DateTime lastSave = DateTime.Now;
     SettingsForm main;
+    List<NetRow> netCache;
+    DateTime lastNotify = DateTime.MinValue;
+    public event Action<Op> OpChanged;
+    public Op CurrentOp { get; private set; } = new(false, "", false, "");
+    void SetOp(bool busy, string text, bool error = false, string details = "") { CurrentOp = new(busy, text, error, details); OpChanged?.Invoke(CurrentOp); }
+    public NetRow InfoFor(string hex) => netCache?.FirstOrDefault(r => Hex(r.Ssid) == hex.ToLowerInvariant());
+    public List<(string[] Net, DateTime Seen)> SeenNets(HashSet<string> visible) => cfg.Seen.Values.Where(s => !visible.Contains(s.Hex))
+        .OrderByDescending(s => s.Last).Select(s => (new[] { "", s.Signal.ToString(), s.Ssid, s.Channel, s.Width, s.Sec, s.Hex }, s.Last)).ToList();
+    async Task WarmNets() { try { await LoadNets(); } catch { } }
+
+    static string ShortError(string output)
+    {
+        var lines = output.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(l => !l.StartsWith("подключаюсь") && !l.StartsWith("(лог")).ToList();
+        var first = Core.StripAnsi(lines.FirstOrDefault() ?? "не удалось подключиться");
+        int i = first.IndexOf(" ("); if (i > 30) first = first[..i];
+        return first.Length > 170 ? first[..170] + "…" : first;
+    }
     Info lastInfo;
 
     void OpenMain(int tab = 0)
@@ -258,7 +298,7 @@ class Tray : ApplicationContext, IHost
         if (lastInfo == null) await Refresh();
         if (lastInfo == null) throw new Exception("Роутер недоступен");
         await gate.WaitAsync();
-        try { var (ports, log) = await NetData.Load(router); return NetData.Networks(lastInfo, cfg, ports, log); }
+        try { var (ports, log, meta) = await NetData.Load(router); return netCache = NetData.Networks(lastInfo, cfg, ports, log, meta); }
         finally { gate.Release(); }
     }
 
@@ -271,8 +311,12 @@ class Tray : ApplicationContext, IHost
 
     public Task Toggle(NetRow r) => Command(r.Active ? "off" : "on " + r.Profile);
 
-    public void OpenScan() => new ScanForm(Scan, Connect, cfg.ScanCache, Hex(values.GetValueOrDefault("ssid", "")),
-        hex => cfg.History.Contains(hex) || cfg.Recent.Keys.Any(k => saved.GetValueOrDefault(k) == hex)).Show();
+    public void OpenScan()
+    {
+        new ScanForm(this, Scan, Connect, cfg.ScanCache, () => Hex(values.GetValueOrDefault("ssid", "")),
+            hex => cfg.History.Contains(hex) || cfg.Recent.Keys.Any(k => saved.GetValueOrDefault(k) == hex), cfg.ScanSeconds).Show();
+        _ = WarmNets();
+    }
 
     public void OpenSpeed()
     {
@@ -285,23 +329,26 @@ class Tray : ApplicationContext, IHost
         }).Show();
     }
 
-    async Task Quiet(string script, int timeout = 60)
+    async Task Quiet(string script, string what, int timeout = 60)
     {
+        SetOp(true, what + "…");
         await gate.WaitAsync(); UpdateToggle();
+        string error = null;
         try { await router.Run(script, timeout); }
-        catch (Exception e) { MessageBox.Show(e.Message); }
+        catch (Exception e) { error = e.Message; }
         finally { gate.Release(); }
-        await Refresh(true);
+        await Refresh(false);
+        if (error == null) SetOp(false, "✓ " + what); else SetOp(false, error, true, error);
     }
 
     public string TimerInfo => lastInfo != null && lastInfo.Values.TryGetValue("timer", out var t) && t != "" ? t : null;
     public Task PowerOff() => Command("off");
-    public Task Disconnect() => Quiet(Core.CancelTimer + Core.DisconnectKeepUp);
+    public Task Disconnect() => Quiet(Core.CancelTimer + Core.DisconnectKeepUp, "Отключение от сети");
     public async Task ToggleTimer()
     {
-        if (TimerInfo != null) { await Quiet(Core.CancelTimer); return; }
+        if (TimerInfo != null) { await Quiet(Core.CancelTimer, "Отмена таймера"); return; }
         var sec = TimerForm.Ask();
-        if (sec > 0) await Quiet(Core.SetTimer(sec));
+        if (sec > 0) await Quiet(Core.SetTimer(sec), "Установка таймера");
     }
     public async Task Check()
     {

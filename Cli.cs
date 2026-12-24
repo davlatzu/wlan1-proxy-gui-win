@@ -108,7 +108,7 @@ static class Cli
                 foreach (var n in (await Core.Status(router)).Saved.Keys) Console.WriteLine(n);
                 return 0;
             case "--scan":
-                foreach (var n in await Core.Scan(router)) Console.WriteLine($"{n[1],4} dBm  ch {n[3],3}  {n[5],-5} {Core.Clean(n[2])}");
+                foreach (var n in await Core.Scan(router, cfg.ScanSeconds)) Console.WriteLine($"{n[1],4} dBm  ch {n[3],3}  {n[5],-5} {Core.Clean(n[2])}");
                 return 0;
             case "--connect" when a.Length > 1:
                 var saved = (await Core.Status(router)).Saved;

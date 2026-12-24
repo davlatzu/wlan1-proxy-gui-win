@@ -35,7 +35,7 @@ public partial class Settings
         sb.AppendLine($"user={User}\npassword={Protect(Password)}");
         foreach (var a in Addresses.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             sb.AppendLine("address=" + ProxyPass.Replace(a, m => m.Groups[2].Value.StartsWith("dpapi:") ? m.Value : m.Groups[1].Value + Protect(m.Groups[2].Value) + "@"));
-        sb.AppendLine($"host_key={HostKey}\npoll_seconds={PollSeconds}\nrecent_days={RecentDays}\nshow_window={(ShowWindow ? 1 : 0)}\nspeed_proxy={SpeedProxy}");
+        sb.AppendLine($"host_key={HostKey}\npoll_seconds={PollSeconds}\nrecent_days={RecentDays}\nshow_window={(ShowWindow ? 1 : 0)}\nspeed_proxy={SpeedProxy}\nscan_seconds={ScanSeconds}\nseen_days={SeenDays}");
         sb.AppendLine($"\n[overlay]\nenabled={(Overlay ? 1 : 0)}\nalways={(OverlayAlways ? 1 : 0)}\nmuted={(Muted ? 1 : 0)}");
         sb.AppendLine("\n[overlay_params]   ; параметры Overlay.exe, пусто = по умолчанию");
         foreach (var (k, v) in OverlayParams) sb.AppendLine($"{k}={v}");
@@ -45,6 +45,8 @@ public partial class Settings
         foreach (var (k, v) in Recent) sb.AppendLine($"{Esc(k)}={v:yyyy-MM-ddTHH:mm:ss}");
         sb.AppendLine("\n[history]   ; сети (hex SSID), к которым подключались");
         foreach (var h in History) sb.AppendLine("net=" + h);
+        sb.AppendLine("\n[seen]   ; ранее обнаруженные сети: hex SSID|сигнал|канал|ширина|защита|когда видна (хранятся seen_days дней)");
+        foreach (var n in Seen.Values) sb.AppendLine($"net={n.Hex}|{n.Signal}|{n.Channel}|{n.Width}|{n.Sec}|{n.Last:yyyy-MM-ddTHH:mm:ss}");
         sb.AppendLine("\n[scan_cache]   ; результаты последнего сканирования эфира");
         foreach (var n in ScanCache) sb.AppendLine("net=" + string.Join('|', n));
         return sb.ToString();
@@ -74,6 +76,8 @@ public partial class Settings
                         case "recent_days": s.RecentDays = Int(v, 14, 1, 365); break;
                         case "show_window": s.ShowWindow = Flag(v); break;
                         case "speed_proxy": s.SpeedProxy = v; break;
+                        case "scan_seconds": s.ScanSeconds = Int(v, 10, 3, 120); break;
+                        case "seen_days": s.SeenDays = Int(v, 30, 1, 365); break;
                     }
                     break;
                 case "overlay":
@@ -83,6 +87,11 @@ public partial class Settings
                 case "commands": s.Commands[k] = v; break;
                 case "recent": if (DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) s.Recent[Unesc(k)] = d; break;
                 case "history": if (k == "net" && v != "") s.History.Add(v); break;
+                case "seen":
+                    var f = v.Split('|');
+                    if (k == "net" && f.Length == 6 && DateTime.TryParse(f[5], CultureInfo.InvariantCulture, DateTimeStyles.None, out var seenAt))
+                        s.Seen[f[0]] = new SeenNet { Hex = f[0], Ssid = Core.SsidFromHex(f[0]), Signal = int.TryParse(f[1], out var sg) ? sg : 0, Channel = f[2], Width = f[3], Sec = f[4], Last = seenAt };
+                    break;
                 case "scan_cache": if (k == "net" && v.Split('|').Length == 7) s.ScanCache.Add(v.Split('|')); break;
             }
         }
