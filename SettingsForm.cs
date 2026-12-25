@@ -297,10 +297,10 @@ class SettingsForm : Form
             var (ma, mb) = cfg.BlinkMs(key);
             var na = new NumericUpDown { Minimum = 100, Maximum = 5000, Increment = 50, Value = ma, Width = 70 };
             var nb = new NumericUpDown { Minimum = 100, Maximum = 5000, Increment = 50, Value = mb, Width = 70 };
-            var show = new Button { Text = "Показать", AutoSize = true };
-            show.Click += (_, _) => host.PreviewBlink(key, (int)na.Value, (int)nb.Value);
+            var preview = new Button { Text = "Показать", AutoSize = true };
+            preview.Click += (_, _) => host.PreviewBlink(key, (int)na.Value, (int)nb.Value);
             row.Controls.Add(new Label { Text = title, Width = 380, Height = 24, TextAlign = ContentAlignment.MiddleLeft });
-            row.Controls.AddRange(new Control[] { na, nb, show });
+            row.Controls.AddRange(new Control[] { na, nb, preview });
             bl.Controls.Add(row); blinkBoxes[key] = (na, nb);
         }
         var iconsDir = Add(bl, "Папка с иконками (пусто = папка icons рядом с программой). Имена файлов: ok.png, noinet.png, off.png, error.png", new TextBox { Text = cfg.IconsDir });
