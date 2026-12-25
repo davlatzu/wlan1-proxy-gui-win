@@ -232,7 +232,7 @@ class Tray : ApplicationContext, IHost
             var (nets, took, passes) = await Core.Scan(router, req);
             if (passes > 0 && took > 0) cfg.ScanPass = Math.Clamp((double)took / passes, 1, 40);
             LastScanInfo = $"на роутере {took} с (проходов: {passes}, скрипту передано {req} с при желаемых {cfg.ScanSeconds} с)";
-            if (nets.Count > 0) { UpdateSeen(nets, await Core.Archive(router)); cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
+            if (nets.Count > 0) { UpdateSeen(nets, await Core.Archive(router)); DiscoveryLog.Record(nets, cfg.SeenDays); cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
             return nets;
         }
         finally { gate.Release(); }
@@ -354,11 +354,43 @@ class Tray : ApplicationContext, IHost
         finally { gate.Release(); }
     }
 
-    public async Task<List<HistRow>> LoadHistory()
+    string HexOfNet(string net) => saved.TryGetValue(net, out var v) ? Hex(Core.SsidFromHex(v.Trim('"'))) : Hex(net);
+
+    // История подключений из журнала роутера; шифрование и ширина — из ближайшей по времени записи обнаружения
+    public async Task ShowConnections(string ssid, string profile)
     {
+        List<HistRow> log;
         await gate.WaitAsync();
-        try { return (await NetData.Load(router)).Log; }
+        try { log = (await NetData.Load(router)).Log; }
+        catch (Exception e) { MessageBox.Show(e.Message); return; }
         finally { gate.Release(); }
+        if (ssid != null && profile == null) profile = saved.FirstOrDefault(p => HexOfNet(p.Key) == Hex(ssid)).Key;
+        var rows = (ssid == null ? log : log.Where(h => h.Net == ssid || h.Net == profile)).Where(h => h.Time != null).OrderBy(h => h.Time).ToList();
+        var since = new Dictionary<string, DateTime>(); var table = new List<string[]>();
+        foreach (var h in rows)
+        {
+            string duration = "";
+            if (h.Event == "connected") since[h.Net] = h.Time.Value;
+            else if (since.Remove(h.Net, out var t0)) duration = Core.Remaining((long)(h.Time.Value - t0).TotalSeconds);
+            var hex = HexOfNet(h.Net);
+            var near = DiscoveryLog.For(hex, cfg.SeenDays).LastOrDefault(e => e.Time <= h.Time.Value) ?? DiscoveryLog.For(hex, cfg.SeenDays).FirstOrDefault();
+            var seen = cfg.Seen.GetValueOrDefault(hex);
+            table.Add(new[] { h.Time.Value.ToString("dd.MM.yyyy HH:mm:ss"), h.Net, h.Event == "connected" ? "подключено" : "отключено", h.Signal, h.Ip,
+                near?.Sec ?? seen?.Sec ?? "—", near?.Width ?? seen?.Width ?? "—", near?.Channel ?? seen?.Channel ?? "—", duration });
+        }
+        table.Reverse();
+        new TableForm((ssid == null ? "История подключений" : "История подключений: " + ssid) + (table.Count == 0 ? " — записей нет" : $" ({table.Count})"),
+            new[] { "Время", "Сеть", "Событие", "Сигнал", "Внешний IP", "Шифрование", "Ширина, МГц", "Канал", "Длительность" }, table).Show();
+        await Task.CompletedTask;
+    }
+
+    public Task ShowDiscovery(string ssid, string hex)
+    {
+        var list = DiscoveryLog.For(hex, cfg.SeenDays);
+        var table = list.OrderByDescending(e => e.Time).Select(e => new[] { e.Time.ToString("dd.MM.yyyy HH:mm:ss"), $"{e.Signal} dBm", e.Channel, e.Width, e.Sec }).ToList();
+        new TableForm($"История обнаружения: {ssid}" + (table.Count == 0 ? " — записей нет (журнал ведётся со сканов этой версии)" : $" ({table.Count}, хранится {cfg.SeenDays} дн.)"),
+            new[] { "Время", "Сигнал", "Канал", "Ширина, МГц", "Шифрование" }, table).Show();
+        return Task.CompletedTask;
     }
 
     public Task Toggle(NetRow r) => Command(r.Active ? "off" : "on " + r.Profile);

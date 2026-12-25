@@ -3,3 +3,4 @@ obj/
 out/
 settings.ini*
 settings.dat*
+discovery.log*

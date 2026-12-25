@@ -172,7 +172,8 @@ public record HistRow(DateTime? Time, string Raw, string Net, string Signal, str
 public interface IHost
 {
     Task<List<NetRow>> LoadNets();
-    Task<List<HistRow>> LoadHistory();
+    Task ShowConnections(string ssid, string profile);
+    Task ShowDiscovery(string ssid, string hex);
     Task Toggle(NetRow row);
     void OpenScan();
     void OpenSpeed();

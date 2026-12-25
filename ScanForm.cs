@@ -100,6 +100,17 @@ class ScanForm : Form
         Action<Op> onOp = o => { if (IsDisposed) return; status.Set(o); if (!o.Busy) Render(shown); };
         host.OpChanged += onOp;
         Disposed += (_, _) => host.OpChanged -= onOp;
+        var menu = new ContextMenuStrip(); list.ContextMenuStrip = menu;
+        list.MouseDown += (_, e) => { if (e.Button == MouseButtons.Right && list.GetItemAt(e.X, e.Y) is { } it) { list.SelectedItems.Clear(); it.Selected = true; } };
+        menu.Opening += (_, e) =>
+        {
+            menu.Items.Clear();
+            if (list.SelectedItems.Count == 0) { e.Cancel = true; return; }
+            var net = (string[])list.SelectedItems[0].Tag;
+            menu.Items.Add("Подключиться", null, async (_, _) => await connect(net));
+            menu.Items.Add("История обнаружения…", null, async (_, _) => await host.ShowDiscovery(net[2], net[6].Trim().ToLowerInvariant()));
+            menu.Items.Add("История подключений…", null, async (_, _) => await host.ShowConnections(net[2], null));
+        };
         again.Click += async (_, _) => await Fill();
         go.Click += async (_, _) => await Go();
         list.DoubleClick += async (_, _) => await Go();

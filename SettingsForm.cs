@@ -98,16 +98,7 @@ class SettingsForm : Form
         var bReload = Btn("Обновить"); var bScan = Btn("Сканировать эфир…"); var bHist = Btn("Вся история…");
         tabNets.Controls.Add(table); tabNets.Controls.Add(bar);
 
-        async Task ShowHistory(NetRow r)
-        {
-            try
-            {
-                var all = await host.LoadHistory();
-                var rows = r == null ? all : all.Where(h => h.Net == r.Ssid || h.Net == r.Profile).ToList();
-                new HistoryForm(rows, r == null ? "История подключений" : "История: " + r.Ssid).Show();
-            }
-            catch (Exception e) { MessageBox.Show(e.Message); }
-        }
+        async Task ShowHistory(NetRow r) => await host.ShowConnections(r?.Ssid, r?.Profile);
         reload = async () =>
         {
             List<NetRow> rows;
@@ -150,6 +141,7 @@ class SettingsForm : Form
                 menu.Items.Add("Выключить wlan1 (интерфейс опускается)", null, async (_, _) => await host.PowerOff());
             }
             menu.Items.Add("История подключений…", null, async (_, _) => await ShowHistory(r));
+            menu.Items.Add("История обнаружения…", null, async (_, _) => await host.ShowDiscovery(r.Ssid, Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(r.Ssid)).ToLowerInvariant()));
         };
         tabs.SelectedIndexChanged += async (_, _) => { if (tabs.SelectedIndex == 0) await reload(); };
         Shown += async (_, _) => await reload();
@@ -260,8 +252,10 @@ class SettingsForm : Form
         };
         grid.CellValidating += (_, e) =>
         {
-            if (e.ColumnIndex != 2 || e.RowIndex < 0) return;
+            // проверяем только то, что пользователь вводит; серая подсказка «по умолчанию: …» — не значение
+            if (e.ColumnIndex != 2 || e.RowIndex < 0 || !grid.IsCurrentCellInEditMode) return;
             var key = (string)grid.Rows[e.RowIndex].Cells[0].Value; var text = e.FormattedValue as string ?? "";
+            if (text.StartsWith("по умолчанию")) return;
             string err = null;
             if (text == "") { }
             else if (Ranges.TryGetValue(key, out var r)) { if (!int.TryParse(text, out var n) || n < r.Min || n > r.Max) err = $"Допустимо целое число от {r.Min} до {r.Max}"; }
