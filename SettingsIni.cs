@@ -35,8 +35,11 @@ public partial class Settings
         sb.AppendLine($"user={User}\npassword={Protect(Password)}");
         foreach (var a in Addresses.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             sb.AppendLine("address=" + ProxyPass.Replace(a, m => m.Groups[2].Value.StartsWith("dpapi:") ? m.Value : m.Groups[1].Value + Protect(m.Groups[2].Value) + "@"));
-        sb.AppendLine($"host_key={HostKey}\npoll_seconds={PollSeconds}\nrecent_days={RecentDays}\nshow_window={(ShowWindow ? 1 : 0)}\nspeed_proxy={SpeedProxy}\nscan_seconds={ScanSeconds}\nseen_days={SeenDays}");
+        sb.AppendLine($"host_key={HostKey}\npoll_seconds={PollSeconds}\nrecent_days={RecentDays}\nshow_window={(ShowWindow ? 1 : 0)}\nspeed_proxy={SpeedProxy}\nscan_seconds={ScanSeconds}\nfail_confirm={FailConfirm}\nscan_pass_seconds={ScanPass.ToString(CultureInfo.InvariantCulture)}\nseen_days={SeenDays}");
         sb.AppendLine($"\n[overlay]\nenabled={(Overlay ? 1 : 0)}\nalways={(OverlayAlways ? 1 : 0)}\nmuted={(Muted ? 1 : 0)}");
+        sb.AppendLine("\n[blink]   ; моргание значка при переключениях: ключ=мс «из», мс «в» (100–5000); icons_dir пусто = папка icons рядом с программой");
+        sb.AppendLine($"enabled={(BlinkEnabled ? 1 : 0)}\nicons_dir={IconsDir}");
+        foreach (var (k, _) in BlinkKinds) { var (a, b) = BlinkMs(k); sb.AppendLine($"{k}={a},{b}"); }
         sb.AppendLine("\n[overlay_params]   ; параметры Overlay.exe, пусто = по умолчанию");
         foreach (var (k, v) in OverlayParams) sb.AppendLine($"{k}={v}");
         sb.AppendLine("\n[commands]   ; команды CMD по состояниям: ok, noinet, off, error");
@@ -76,12 +79,17 @@ public partial class Settings
                         case "recent_days": s.RecentDays = Int(v, 14, 1, 365); break;
                         case "show_window": s.ShowWindow = Flag(v); break;
                         case "speed_proxy": s.SpeedProxy = v; break;
+                        case "fail_confirm": s.FailConfirm = Int(v, 2, 1, 5); break;
+                        case "scan_pass_seconds": s.ScanPass = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var sp) ? Math.Clamp(sp, 0, 60) : 0; break;
                         case "scan_seconds": s.ScanSeconds = Int(v, 10, 3, 120); break;
                         case "seen_days": s.SeenDays = Int(v, 30, 1, 365); break;
                     }
                     break;
                 case "overlay":
                     if (k == "enabled") s.Overlay = Flag(v); else if (k == "always") s.OverlayAlways = Flag(v); else if (k == "muted") s.Muted = Flag(v);
+                    break;
+                case "blink":
+                    if (k == "enabled") s.BlinkEnabled = Flag(v); else if (k == "icons_dir") s.IconsDir = v; else s.Blink[k] = v;
                     break;
                 case "overlay_params": if (v != "") s.OverlayParams[k] = v; break;
                 case "commands": s.Commands[k] = v; break;

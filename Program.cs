@@ -44,6 +44,8 @@ class Tray : ApplicationContext, IHost
         timer.Interval = Math.Max(5, cfg.PollSeconds) * 1000;
         timer.Tick += async (_, _) => { if (gate.CurrentCount > 0) await Refresh(); };
         timer.Start();
+        recheck.Tick += async (_, _) => { recheck.Stop(); if (gate.CurrentCount > 0) await Refresh(); };
+        blinkTimer.Tick += (_, _) => { blinkPhaseA = !blinkPhaseA; icon.Icon = blinkPhaseA ? blinkA : blinkB; blinkTimer.Interval = blinkPhaseA ? blinkMsA : blinkMsB; };
         if (cfg.LoadNote != null) icon.ShowBalloonTip(10000, "wlan1 — настройки", cfg.LoadNote, ToolTipIcon.Warning);
         // команда из CMD изменила состояние — обновиться сразу
         var ui = new Control(); _ = ui.Handle;
@@ -59,7 +61,7 @@ class Tray : ApplicationContext, IHost
     {
         if (icons.TryGetValue(color, out var ready)) return ready;
         var name = IconNames.GetValueOrDefault(color, "off");
-        var custom = Path.Combine(AppContext.BaseDirectory, "icons", name + ".png");
+        var custom = Path.Combine(cfg.IconsDir != "" ? cfg.IconsDir : Path.Combine(AppContext.BaseDirectory, "icons"), name + ".png");
         using var stream = File.Exists(custom) ? File.OpenRead(custom) : typeof(Tray).Assembly.GetManifestResourceStream($"icons/{name}.png");
         using var bmp = new Bitmap(stream);
         using var small = new Bitmap(bmp, 32, 32);
@@ -72,7 +74,7 @@ class Tray : ApplicationContext, IHost
     {
         details = text;
         state = color;
-        icon.Icon = Colored(color);
+        if (!blinking) icon.Icon = Colored(color);
         icon.Text = text.Length > 127 ? text[..127] : text;
     }
 
@@ -152,6 +154,12 @@ class Tray : ApplicationContext, IHost
         try
         {
             var s = await Core.Status(router);
+            hardFails = 0;
+            // одиночный сбой проверки интернета не считаем сменой состояния: подтверждаем быстрой повторной проверкой через 3 с
+            if (!show && state == Color.LimeGreen && s.State == Color.Gold && lastInfo != null
+                && lastInfo.Values.GetValueOrDefault("ssid") == s.Values.GetValueOrDefault("ssid") && ++softFails < cfg.FailConfirm)
+            { ScheduleRecheck(); return; }
+            softFails = 0;
             saved.Clear(); foreach (var x in s.Saved) saved[x.Key] = x.Value;
             values = s.Values; lastInfo = s;
             if (s.Net != "") { cfg.Recent[s.Net] = DateTime.Now;
@@ -164,7 +172,11 @@ class Tray : ApplicationContext, IHost
                 icon.ShowBalloonTip(5000, "wlan1", "Ключ SSH роутера изменился (принят автоматически)", ToolTipIcon.Warning);
             }
         }
-        catch (Exception e) { values = new(); Set(Color.Red, "Роутер недоступен: " + e.Message); }
+        catch (Exception e)
+        {
+            if (!show && (state == Color.LimeGreen || state == Color.Gold) && ++hardFails < cfg.FailConfirm) { ScheduleRecheck(); return; }
+            values = new(); Set(Color.Red, "Роутер недоступен: " + e.Message);
+        }
         finally { gate.Release(); }
         UpdateToggle();
         if (main is { Visible: true, IsDisposed: false }) _ = main.Reload();
@@ -183,11 +195,15 @@ class Tray : ApplicationContext, IHost
     async Task Command(string name)
     {
         SetOp(true, name == "off" ? "Выключение wlan1…" : name == "on" ? "Включение wlan1…" : $"Подключение к {name[3..]}…");
+        var from = state;
+        var kind = name == "off" ? (from == Color.Gray ? null : "down") : from == Color.Gray ? "up_from_off" : from == Color.Red ? "up_from_error" : from == Color.Gold ? "up_from_noinet" : "switch";
+        if (kind != null && cfg.BlinkEnabled) StartBlink(kind, from);
         await gate.WaitAsync();
         string output;
         try { output = await router.Run($"{(name == "off" ? Core.CancelTimer : "")}wlan1 {name} </dev/null >/tmp/wlan1-gui.out 2>&1; tail -n 6 /tmp/wlan1-gui.out", 180); }
         catch (Exception e) { output = e.Message; }
         finally { gate.Release(); }
+        StopBlink();
         UpdateToggle();
         await Refresh(false);
         bool ok = name == "off" ? state == Color.Gray : state == Color.LimeGreen || state == Color.Gold;
@@ -210,7 +226,12 @@ class Tray : ApplicationContext, IHost
         await gate.WaitAsync();
         try
         {
-            var (nets, took) = await Core.Scan(router, cfg.ScanSeconds); LastScanSecs = took;
+            // скрипт сканирует проходами и доводит начатый проход до конца: подбираем время так, чтобы последний проход закончился ближе к желаемому
+            int req = cfg.ScanSeconds;
+            if (cfg.ScanPass >= 2) req = (int)((Math.Max(1, (int)Math.Round(cfg.ScanSeconds / cfg.ScanPass)) - 1) * cfg.ScanPass) + 1;
+            var (nets, took, passes) = await Core.Scan(router, req);
+            if (passes > 0 && took > 0) cfg.ScanPass = Math.Clamp((double)took / passes, 1, 40);
+            LastScanInfo = $"на роутере {took} с (проходов: {passes}, скрипту передано {req} с при желаемых {cfg.ScanSeconds} с)";
             if (nets.Count > 0) { UpdateSeen(nets, await Core.Archive(router)); cfg.ScanCache = nets; cfg.Save(); if (main is { Visible: true, IsDisposed: false }) _ = main.Reload(); }
             return nets;
         }
@@ -255,7 +276,36 @@ class Tray : ApplicationContext, IHost
     DateTime lastSave = DateTime.Now;
     SettingsForm main;
     List<NetRow> netCache;
-    public int LastScanSecs { get; private set; }
+    public string LastScanInfo { get; private set; } = "";
+    int softFails, hardFails;
+    readonly System.Windows.Forms.Timer recheck = new() { Interval = 3000 };
+    readonly System.Windows.Forms.Timer blinkTimer = new();
+    Icon blinkA, blinkB; int blinkMsA, blinkMsB; bool blinkPhaseA, blinking;
+
+    // ---- моргание значка при переключениях: «из» показывается долго, «в» коротко
+    (Color From, Color To) BlinkColors(string kind, Color current) => kind switch
+    {
+        "up_from_off" => (Color.Gray, Color.LimeGreen),
+        "up_from_noinet" => (Color.Gold, Color.LimeGreen),
+        "up_from_error" => (Color.Red, Color.LimeGreen),
+        "switch" => (Color.LimeGreen, Color.Gray),
+        _ => (current == Color.Gold ? Color.Gold : Color.LimeGreen, Color.Gray),
+    };
+    void StartBlink(string kind, Color current, int? a = null, int? b = null)
+    {
+        var (from, to) = BlinkColors(kind, current); var ms = cfg.BlinkMs(kind);
+        blinkMsA = a ?? ms.A; blinkMsB = b ?? ms.B; blinkA = Colored(from); blinkB = Colored(to);
+        blinking = true; blinkPhaseA = true; icon.Icon = blinkA; blinkTimer.Interval = blinkMsA; blinkTimer.Start();
+    }
+    void StopBlink() { if (!blinking) return; blinkTimer.Stop(); blinking = false; icon.Icon = Colored(state); }
+    public async void PreviewBlink(string kind, int a, int b)
+    {
+        if (blinking) return;
+        StartBlink(kind, Color.LimeGreen, a, b);
+        await Task.Delay(5000);
+        StopBlink();
+    }
+    void ScheduleRecheck() { recheck.Stop(); recheck.Start(); }
     DateTime lastNotify = DateTime.MinValue;
     public event Action<Op> OpChanged;
     public Op CurrentOp { get; private set; } = new(false, "", false, "");
@@ -287,6 +337,7 @@ class Tray : ApplicationContext, IHost
         try
         {
             try { cfg.Save(); } catch (Exception e) { MessageBox.Show("Не удалось сохранить настройки в папке программы: " + e.Message); }
+            icons.Clear();
             router.Dispose(); router = new Router(cfg);
             timer.Interval = cfg.PollSeconds * 1000;
         }
@@ -330,21 +381,23 @@ class Tray : ApplicationContext, IHost
         }).Show();
     }
 
-    async Task Quiet(string script, string what, int timeout = 60)
+    async Task Quiet(string script, string what, int timeout = 60, bool blinkDown = false)
     {
         SetOp(true, what + "…");
+        if (blinkDown && cfg.BlinkEnabled && (state == Color.LimeGreen || state == Color.Gold)) StartBlink("down", state);
         await gate.WaitAsync(); UpdateToggle();
         string error = null;
         try { await router.Run(script, timeout); }
         catch (Exception e) { error = e.Message; }
         finally { gate.Release(); }
+        StopBlink();
         await Refresh(false);
         if (error == null) SetOp(false, "✓ " + what); else SetOp(false, error, true, error);
     }
 
     public string TimerInfo => lastInfo != null && lastInfo.Values.TryGetValue("timer", out var t) && t != "" ? t : null;
     public Task PowerOff() => Command("off");
-    public Task Disconnect() => Quiet(Core.CancelTimer + Core.DisconnectKeepUp, "Отключение от сети");
+    public Task Disconnect() => Quiet(Core.CancelTimer + Core.DisconnectKeepUp, "Отключение от сети", 60, true);
     public async Task ToggleTimer()
     {
         if (TimerInfo != null) { await Quiet(Core.CancelTimer, "Отмена таймера"); return; }

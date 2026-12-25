@@ -34,7 +34,11 @@ static class Core
         echo "ip=$(ip -4 -o addr show dev wlan1 2>/dev/null | awk '{print $4}' | head -n1)"
         kill -0 "$(cat /var/run/wlan1-wpa.pid 2>/dev/null)" 2>/dev/null && echo on=1
         kill -0 "$(cat /var/run/wlan1-3proxy.pid 2>/dev/null)" 2>/dev/null && echo proxy=1
-        if curl -4 -s -o /dev/null -m 5 --interface wlan1 http://1.1.1.1 2>/dev/null; then
+        rm -f /tmp/wlan1-gui.inet
+        for u in http://1.1.1.1 http://connectivitycheck.gstatic.com/generate_204; do
+          curl -4 -s -o /dev/null -m 4 --interface wlan1 "$u" 2>/dev/null && touch /tmp/wlan1-gui.inet &
+        done; wait
+        if [ -f /tmp/wlan1-gui.inet ]; then
           echo inet=1
           e=$(curl -4 -sf -m 5 --interface wlan1 http://api.ipify.org || curl -4 -sf -m 5 --interface wlan1 http://ifconfig.me/ip)
           echo "extip=$e"
@@ -81,12 +85,12 @@ static class Core
 
     // строки: номер|сигнал|SSID|канал|ширина|защита|hex
     // Took — сколько секунд скрипт сканировал на самом роутере (проход доводится до конца, поэтому обычно больше запрошенного)
-    public static async Task<(List<string[]> Nets, int Took)> Scan(Router router, int secs)
+    public static async Task<(List<string[]> Nets, int Took, int Passes)> Scan(Router router, int secs)
     {
-        var text = await router.Run($"rm -f /tmp/wlan1-scan.list; s=$(date +%s); wlan1 scan {secs} </dev/null >/dev/null 2>&1; echo \"#took=$(( $(date +%s) - s ))\"; cat /tmp/wlan1-scan.list", secs + 80);
+        var text = await router.Run($"rm -f /tmp/wlan1-scan.list; s=$(date +%s); o=$(wlan1 scan {secs} </dev/null 2>&1); echo \"#took=$(( $(date +%s) - s ))\"; echo \"#passes=$(printf '%s\\n' \"$o\" | head -n 1 | tr -cd '.' | wc -c)\"; cat /tmp/wlan1-scan.list", secs + 80);
         var lines = text.Split('\n');
-        var took = lines.Where(l => l.StartsWith("#took=")).Select(l => int.TryParse(l[6..].Trim(), out var n) ? n : 0).FirstOrDefault();
-        return (lines.Select(l => l.Split('|')).Where(a => a.Length == 7).ToList(), took);
+        int Tag(string t) => lines.Where(l => l.StartsWith(t)).Select(l => int.TryParse(l[t.Length..].Trim(), out var n) ? n : 0).FirstOrDefault();
+        return (lines.Select(l => l.Split('|')).Where(a => a.Length == 7).ToList(), Tag("#took="), Tag("#passes="));
     }
 
     public static string SsidFromHex(string hex)
@@ -172,7 +176,8 @@ public interface IHost
     Task Toggle(NetRow row);
     void OpenScan();
     void OpenSpeed();
-    int LastScanSecs { get; }
+    string LastScanInfo { get; }
+    void PreviewBlink(string kind, int a, int b);
     event Action<Op> OpChanged;
     Op CurrentOp { get; }
     NetRow InfoFor(string hex);

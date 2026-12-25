@@ -17,6 +17,25 @@ public partial class Settings
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
     public bool Muted { get; set; }
+    public int FailConfirm { get; set; } = 2;
+    public double ScanPass { get; set; }
+    public bool BlinkEnabled { get; set; } = true;
+    public string IconsDir { get; set; } = "";
+    public Dictionary<string, string> Blink { get; set; } = new();
+    public static readonly (string Key, string Title)[] BlinkKinds =
+    {
+        ("up_from_off", "Включение или подключение из выключенного (серый → зелёный)"),
+        ("switch", "Переключение на другую сеть (зелёный → серый)"),
+        ("up_from_noinet", "Подключение из состояния «нет интернета» (жёлтый → зелёный)"),
+        ("up_from_error", "Подключение при недоступном роутере (красный → зелёный)"),
+        ("down", "Выключение или отключение от сети (текущий → серый)"),
+    };
+    public (int A, int B) BlinkMs(string key)
+    {
+        var p = Blink.GetValueOrDefault(key, "").Split(',');
+        int N(int i) => p.Length > i && int.TryParse(p[i], out var n) ? Math.Clamp(n, 100, 5000) : (i == 0 ? 700 : 300);
+        return (N(0), N(1));
+    }
     public int ScanSeconds { get; set; } = 10;
     public int SeenDays { get; set; } = 30;
     [System.Text.Json.Serialization.JsonIgnore] public Dictionary<string, SeenNet> Seen { get; set; } = new();

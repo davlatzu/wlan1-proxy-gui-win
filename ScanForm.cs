@@ -87,7 +87,7 @@ class ScanForm : Form
             {
                 var nets = await scan();
                 if (IsDisposed) return;
-                Render(nets); status.Set(new Op(false, $"Найдено сетей: {nets.Count} · скан на роутере {host.LastScanSecs} с (запрошено {scanSecs} с), всего {(int)sw.Elapsed.TotalSeconds} с", false, ""));
+                Render(nets); status.Set(new Op(false, $"Найдено сетей: {nets.Count} · {host.LastScanInfo}, всего {(int)sw.Elapsed.TotalSeconds} с", false, ""));
             }
             catch (Exception e) { if (IsDisposed) return; status.Set(new Op(false, "Ошибка сканирования: " + e.Message, true, e.ToString())); }
             again.Enabled = true; radar.Visible = false;

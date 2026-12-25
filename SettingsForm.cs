@@ -22,9 +22,41 @@ class SettingsForm : Form
     {
         ["width"] = (150, 1200), ["height"] = (80, 800), ["x"] = (-5000, 20000), ["y"] = (-5000, 20000), ["margin"] = (0, 500),
         ["padding"] = (0, 200), ["corner-radius"] = (0, 100), ["opacity"] = (0, 100), ["font-size"] = (6, 96), ["title-font-size"] = (6, 120),
-        ["image-width"] = (8, 2000), ["image-height"] = (8, 2000), ["timeout"] = (0, 3600), ["line-height"] = (10, 60),
+        ["image-width"] = (0, 2000), ["image-height"] = (0, 2000), ["timeout"] = (0, 3600), ["line-height"] = (10, 60),
     };
-    const string Default = "(по умолчанию)";
+    // что происходит при пустом значении (с учётом поведения программы)
+    static readonly Dictionary<string, string> Defaults = new()
+    {
+        ["title"] = "заголовок статуса", ["text"] = "текст статуса", ["width"] = "400", ["height"] = "220", ["auto-height"] = "да", ["line-height"] = "по размеру шрифта",
+        ["corner"] = "bottom-right", ["x"] = "не задан", ["y"] = "не задан", ["margin"] = "20", ["padding"] = "16", ["corner-radius"] = "0",
+        ["bg-color"] = "#1e1e1e", ["text-color"] = "#ffffff", ["title-color"] = "цвет состояния", ["opacity"] = "85",
+        ["font-family"] = "Segoe UI", ["title-font-family"] = "как у текста", ["font-size"] = "14", ["title-font-size"] = "20", ["bold-title"] = "нет",
+        ["image"] = "нет", ["image-pos"] = "top", ["image-width"] = "0 (оригинал)", ["image-height"] = "0 (оригинал)", ["image-action"] = "нет",
+        ["timeout"] = "0 (не закрывать)", ["no-click-close"] = "нет", ["keep-open"] = "нет", ["steal-focus"] = "нет", ["debug"] = "нет", ["config"] = "нет",
+    };
+    static readonly Dictionary<string, string> Details = new()
+    {
+        ["title"] = "Заголовок оверлея. Поддерживает теги <b> <i> <u> <color=…> <size=…> <br> и подстановки {state} {ssid} {signal} {ip} {extip} {router} {proxy}.",
+        ["text"] = "Основной текст. Теги и подстановки те же, что у заголовка; {text} — полный статус.",
+        ["width"] = "Ширина окна в пикселях.", ["height"] = "Высота окна. При включённой автовысоте это максимум, окно подгоняется под текст.",
+        ["auto-height"] = "Подгонять высоту окна под количество строк. Нет — всегда фиксированная высота.",
+        ["line-height"] = "Высота одной строки для расчёта автовысоты. Если окно обрезает текст — увеличьте, если пустое место — уменьшите.",
+        ["corner"] = "Угол экрана. Окно поднимается над панелью задач. Если заданы x и y, угол игнорируется.",
+        ["x"] = "Точная координата X от левого края экрана (вместе с y отключает corner).", ["y"] = "Точная координата Y от верхнего края экрана.",
+        ["margin"] = "Отступ от края экрана при выборе угла.", ["padding"] = "Внутренний отступ содержимого окна.", ["corner-radius"] = "Радиус скругления углов, 0 — острые.",
+        ["bg-color"] = "Цвет фона: #RRGGBB (можно #RRGGBBAA).", ["text-color"] = "Цвет основного текста.", ["title-color"] = "Цвет заголовка. Пусто — цвет текущего состояния (зелёный, жёлтый, серый, красный).",
+        ["opacity"] = "Прозрачность окна: 100 — непрозрачно.", ["font-family"] = "Шрифт основного текста. Кнопка «Шрифт» откроет системное окно выбора.",
+        ["title-font-family"] = "Шрифт заголовка. Пусто — как у основного текста.", ["font-size"] = "Размер основного текста в пунктах.", ["title-font-size"] = "Размер заголовка в пунктах.",
+        ["bold-title"] = "Жирный заголовок.", ["image"] = "Путь к картинке (png, jpg, bmp, gif, в том числе анимированный).",
+        ["image-pos"] = "Где показывать картинку: над текстом, под, слева, справа, с обтеканием или в строке заголовка.",
+        ["image-width"] = "Принудительная ширина картинки, 0 — как в файле.", ["image-height"] = "Принудительная высота картинки, 0 — как в файле.",
+        ["image-action"] = "Действие по клику на картинку: адрес сайта, файл или cmd:команда.",
+        ["timeout"] = "Через сколько секунд оверлей закрывается сам, 0 — не закрывать.", ["no-click-close"] = "Не закрывать оверлей кликом по нему.",
+        ["keep-open"] = "Не закрывать оверлей после клика по ссылке или картинке.", ["steal-focus"] = "Разрешить оверлею забирать фокус ввода (по умолчанию запрещено, чтобы не мешать печати).",
+        ["debug"] = "Писать подробный лог Overlay.exe в overlay_debug.log.", ["config"] = "Путь к INI-файлу Overlay; параметры выше его переопределяют.",
+    };
+    static string DefLabel(string key) => $"(по умолчанию: {Defaults.GetValueOrDefault(key, "—")})";
+    static bool IsDefLabel(string v) => v.StartsWith("(по умолчанию");
     public static readonly string[] Switches = { "bold-title", "no-click-close", "keep-open", "steal-focus", "debug" };
 
     TabControl tabs;
@@ -129,6 +161,7 @@ class SettingsForm : Form
             new TextBox { Multiline = true, Height = 100, ScrollBars = ScrollBars.Vertical, Text = cfg.Addresses.Replace("\r", "").Replace("\n", Environment.NewLine) });
         var poll = Num(main, "Мониторинг раз в, секунд", cfg.PollSeconds, 5, 3600);
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
+        var failConfirm = Num(main, "Подтверждать пропажу интернета, проверок подряд (по умолчанию 2; повтор через 3 с, чтобы одиночный сбой не мигал)", cfg.FailConfirm, 1, 5);
         var scanSecs = Num(main, "Время сканирования эфира, секунд (по умолчанию 10; скрипт доводит начатый проход до конца, фактически дольше)", cfg.ScanSeconds, 3, 120);
         var seenDays = Num(main, "Хранить ранее обнаруженные сети, дней (по умолчанию 30)", cfg.SeenDays, 1, 365);
 
@@ -157,12 +190,12 @@ class SettingsForm : Form
             var row = grid.Rows[grid.Rows.Add(k, t, cfg.OverlayParams.GetValueOrDefault(k, ""))];
             if (Choices.ContainsKey(k) || Switches.Contains(k))
             {
-                var items = (Choices.TryGetValue(k, out var ch) ? ch : new[] { "да" }).Prepend(Default).ToArray();
+                var items = (Choices.TryGetValue(k, out var ch) ? ch : new[] { "да" }).Prepend(DefLabel(k)).ToArray();
                 var cell = new DataGridViewComboBoxCell { FlatStyle = FlatStyle.Flat };
                 cell.Items.AddRange(items); row.Cells[2] = cell;
                 var cur = cfg.OverlayParams.GetValueOrDefault(k, "");
                 if (Switches.Contains(k) && cur is "true" or "1") cur = "да";
-                cell.Value = items.Contains(cur) && cur != "" ? cur : Default;
+                cell.Value = items.Contains(cur) && cur != "" ? cur : DefLabel(k);
             }
             if (k.EndsWith("-color") || k.EndsWith("font-family") || k is "image" or "config") row.Cells[3].Value = k.EndsWith("-color") ? "Палитра" : k.EndsWith("font-family") ? "Шрифт" : "Файл";
             else row.Cells[3] = new DataGridViewTextBoxCell();
@@ -171,7 +204,7 @@ class SettingsForm : Form
         void Set(string key, string value)
         {
             var cell = grid.Rows.Cast<DataGridViewRow>().First(r => (string)r.Cells[0].Value == key).Cells[2];
-            cell.Value = value == "" && cell is DataGridViewComboBoxCell ? Default : value;
+            cell.Value = value == "" && cell is DataGridViewComboBoxCell ? DefLabel(key) : value;
         }
         grid.CellContentClick += (_, e) =>
         {
@@ -210,6 +243,21 @@ class SettingsForm : Form
             grid.Rows[e.RowIndex].Cells[2].Value = defaults.GetValueOrDefault((string)grid.Rows[e.RowIndex].Cells[0].Value, "");
         };
         grid.DataError += (_, e) => e.ThrowException = false;
+        grid.Columns[1].FillWeight = 230; grid.Columns[3].FillWeight = 45;
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.ColumnIndex != 2 || e.RowIndex < 0 || grid.Rows[e.RowIndex].Cells[2] is not DataGridViewTextBoxCell || !string.IsNullOrEmpty(e.Value as string)) return;
+            e.Value = "по умолчанию: " + Defaults.GetValueOrDefault((string)grid.Rows[e.RowIndex].Cells[0].Value, "—");
+            e.CellStyle.ForeColor = Color.Gray; e.CellStyle.Font = new Font(grid.Font, FontStyle.Italic); e.FormattingApplied = true;
+        };
+        grid.CellToolTipTextNeeded += (_, e) =>
+        {
+            if (e.RowIndex < 0) return;
+            var key = (string)grid.Rows[e.RowIndex].Cells[0].Value;
+            var limit = Ranges.TryGetValue(key, out var r) ? $"целое число от {r.Min} до {r.Max}" : Choices.TryGetValue(key, out var ch) ? string.Join(", ", ch) :
+                Switches.Contains(key) ? "да или по умолчанию" : key.EndsWith("-color") ? "#RRGGBB или #RRGGBBAA" : "любой текст";
+            e.ToolTipText = $"{key}\n{Details.GetValueOrDefault(key, "")}\n\nПо умолчанию: {Defaults.GetValueOrDefault(key, "—")}\nДопустимо: {limit}\nДвойной клик по названию — вернуть значение по умолчанию.";
+        };
         grid.CellValidating += (_, e) =>
         {
             if (e.ColumnIndex != 2 || e.RowIndex < 0) return;
@@ -224,6 +272,7 @@ class SettingsForm : Form
         {
             if (e.Control is not TextBox tb) return;
             var key = grid.CurrentRow == null ? "" : (string)grid.CurrentRow.Cells[0].Value;
+            if (tb.Text.StartsWith("по умолчанию: ")) tb.Text = "";
             tb.KeyPress -= OnlyDigits; tb.Tag = Ranges.TryGetValue(key, out var r) ? r.Min < 0 : null;
             if (Ranges.ContainsKey(key)) tb.KeyPress += OnlyDigits;
         };
@@ -232,11 +281,31 @@ class SettingsForm : Form
             grid.EndEdit();
             return grid.Rows.Cast<DataGridViewRow>()
                 .Select(r => (K: (string)r.Cells[0].Value, V: (r.Cells[2].Value as string ?? "").Trim()))
-                .Select(p => (p.K, V: p.V == Default ? "" : p.V))
+                .Select(p => (p.K, V: IsDefLabel(p.V) ? "" : p.V))
                 .Where(p => p.V != "").ToDictionary(p => p.K, p => p.V);
         }
         var show = Add(ov, "", new Button { Text = "Проверить оверлей (40 секунд, закрывается кликом)", Height = 32 });
         show.Click += (_, _) => testOverlay(Params());
+
+        var bl = Page("Моргание");
+        var blinkOn = Add(bl, "", new CheckBox { Text = "Мигать значком в трее при переключениях", Checked = cfg.BlinkEnabled });
+        Add(bl, "", new Label { AutoSize = true, Text = "Значок «из» показывается первое число миллисекунд, затем значок «в» второе число, и так по кругу, пока идёт операция.\nДолгий показ — текущее состояние, короткий — куда идёт переключение." });
+        var blinkBoxes = new Dictionary<string, (NumericUpDown A, NumericUpDown B)>();
+        foreach (var (key, title) in Settings.BlinkKinds)
+        {
+            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+            var (ma, mb) = cfg.BlinkMs(key);
+            var na = new NumericUpDown { Minimum = 100, Maximum = 5000, Increment = 50, Value = ma, Width = 70 };
+            var nb = new NumericUpDown { Minimum = 100, Maximum = 5000, Increment = 50, Value = mb, Width = 70 };
+            var show = new Button { Text = "Показать", AutoSize = true };
+            show.Click += (_, _) => host.PreviewBlink(key, (int)na.Value, (int)nb.Value);
+            row.Controls.Add(new Label { Text = title, Width = 380, Height = 24, TextAlign = ContentAlignment.MiddleLeft });
+            row.Controls.AddRange(new Control[] { na, nb, show });
+            bl.Controls.Add(row); blinkBoxes[key] = (na, nb);
+        }
+        var iconsDir = Add(bl, "Папка с иконками (пусто = папка icons рядом с программой). Имена файлов: ok.png, noinet.png, off.png, error.png", new TextBox { Text = cfg.IconsDir });
+        var browse = Add(bl, "", new Button { Text = "Выбрать папку…", Height = 28 });
+        browse.Click += (_, _) => { using var d = new FolderBrowserDialog(); if (d.ShowDialog() == DialogResult.OK) iconsDir.Text = d.SelectedPath; };
 
         var cmd = Page("Команды");
         Add(cmd, "", new Label { AutoSize = true, Text = "Команда CMD для каждого состояния (пусто = ничего).\nПодстановки: {state} {ssid} {signal} {ip} {extip} {router} {proxy} {text}" });
@@ -263,7 +332,9 @@ class SettingsForm : Form
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         save.Click += async (_, _) =>
         {
-            cfg.ShowWindow = showAtStart.Checked; cfg.ScanSeconds = (int)scanSecs.Value; cfg.SeenDays = (int)seenDays.Value; cfg.SpeedProxy = speedProxy.Text.Trim();
+            cfg.ShowWindow = showAtStart.Checked; cfg.ScanSeconds = (int)scanSecs.Value; cfg.FailConfirm = (int)failConfirm.Value; cfg.SeenDays = (int)seenDays.Value; cfg.SpeedProxy = speedProxy.Text.Trim();
+            cfg.BlinkEnabled = blinkOn.Checked; cfg.IconsDir = iconsDir.Text.Trim();
+            cfg.Blink = blinkBoxes.ToDictionary(b => b.Key, b => $"{(int)b.Value.A.Value},{(int)b.Value.B.Value}");
             cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
             cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
             cfg.Overlay = on.Checked; cfg.OverlayAlways = always.Checked;
