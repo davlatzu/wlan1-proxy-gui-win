@@ -17,6 +17,9 @@ public partial class Settings
     public bool Overlay { get; set; } = true;
     public bool OverlayAlways { get; set; }
     public bool Muted { get; set; }
+    public int BlinkCycles { get; set; }
+    public bool KeepNet { get; set; }
+    public Dictionary<string, string> Windows { get; set; } = new();
     public int FailConfirm { get; set; } = 2;
     public double ScanPass { get; set; }
     public bool BlinkEnabled { get; set; } = true;

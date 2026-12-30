@@ -108,12 +108,16 @@ class ScanForm : Form
             if (list.SelectedItems.Count == 0) { e.Cancel = true; return; }
             var net = (string[])list.SelectedItems[0].Tag;
             menu.Items.Add("Подключиться", null, async (_, _) => await connect(net));
+            var info = host.InfoFor(net[6].Trim());
+            if (info == null) menu.Items.Add("Доверие: сначала сохраните сеть (подключитесь к ней)").Enabled = false;
+            else menu.Items.Add(info.Trusted == true ? "Убрать из доверенных (маскировка)" : "Сделать доверенной (настоящие MAC и имя)", null, async (_, _) => await host.SetTrust(info.Profile, info.Trusted != true));
             menu.Items.Add("История обнаружения…", null, async (_, _) => await host.ShowDiscovery(net[2], net[6].Trim().ToLowerInvariant()));
             menu.Items.Add("История подключений…", null, async (_, _) => await host.ShowConnections(net[2], null));
         };
         again.Click += async (_, _) => await Fill();
         go.Click += async (_, _) => await Go();
         list.DoubleClick += async (_, _) => await Go();
+        WinPos.Track(this, host, "scan");
         Shown += async (_, _) => { Render(cache); await Fill(); };
     }
 

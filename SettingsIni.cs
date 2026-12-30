@@ -35,11 +35,13 @@ public partial class Settings
         sb.AppendLine($"user={User}\npassword={Protect(Password)}");
         foreach (var a in Addresses.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             sb.AppendLine("address=" + ProxyPass.Replace(a, m => m.Groups[2].Value.StartsWith("dpapi:") ? m.Value : m.Groups[1].Value + Protect(m.Groups[2].Value) + "@"));
-        sb.AppendLine($"host_key={HostKey}\npoll_seconds={PollSeconds}\nrecent_days={RecentDays}\nshow_window={(ShowWindow ? 1 : 0)}\nspeed_proxy={SpeedProxy}\nscan_seconds={ScanSeconds}\nfail_confirm={FailConfirm}\nscan_pass_seconds={ScanPass.ToString(CultureInfo.InvariantCulture)}\nseen_days={SeenDays}");
+        sb.AppendLine($"host_key={HostKey}\npoll_seconds={PollSeconds}\nrecent_days={RecentDays}\nshow_window={(ShowWindow ? 1 : 0)}\nspeed_proxy={SpeedProxy}\nscan_seconds={ScanSeconds}\nfail_confirm={FailConfirm}\nkeep_net={(KeepNet ? 1 : 0)}\nscan_pass_seconds={ScanPass.ToString(CultureInfo.InvariantCulture)}\nseen_days={SeenDays}");
         sb.AppendLine($"\n[overlay]\nenabled={(Overlay ? 1 : 0)}\nalways={(OverlayAlways ? 1 : 0)}\nmuted={(Muted ? 1 : 0)}");
-        sb.AppendLine("\n[blink]   ; моргание значка при переключениях: ключ=мс «из», мс «в» (100–5000); icons_dir пусто = папка icons рядом с программой");
-        sb.AppendLine($"enabled={(BlinkEnabled ? 1 : 0)}\nicons_dir={IconsDir}");
+        sb.AppendLine("\n[blink]   ; моргание значка при переключениях: ключ=мс «из», мс «в» (100–5000); cycles: число морганий, 0 = пока идёт операция; icons_dir пусто = папка icons рядом с программой");
+        sb.AppendLine($"enabled={(BlinkEnabled ? 1 : 0)}\ncycles={BlinkCycles}\nicons_dir={IconsDir}");
         foreach (var (k, _) in BlinkKinds) { var (a, b) = BlinkMs(k); sb.AppendLine($"{k}={a},{b}"); }
+        sb.AppendLine("\n[windows]   ; размер и положение окон: x,y,ширина,высота,развёрнуто");
+        foreach (var (k, v) in Windows) sb.AppendLine($"{k}={v}");
         sb.AppendLine("\n[overlay_params]   ; параметры Overlay.exe, пусто = по умолчанию");
         foreach (var (k, v) in OverlayParams) sb.AppendLine($"{k}={v}");
         sb.AppendLine("\n[commands]   ; команды CMD по состояниям: ok, noinet, off, error");
@@ -79,6 +81,7 @@ public partial class Settings
                         case "recent_days": s.RecentDays = Int(v, 14, 1, 365); break;
                         case "show_window": s.ShowWindow = Flag(v); break;
                         case "speed_proxy": s.SpeedProxy = v; break;
+                        case "keep_net": s.KeepNet = Flag(v); break;
                         case "fail_confirm": s.FailConfirm = Int(v, 2, 1, 5); break;
                         case "scan_pass_seconds": s.ScanPass = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var sp) ? Math.Clamp(sp, 0, 60) : 0; break;
                         case "scan_seconds": s.ScanSeconds = Int(v, 10, 3, 120); break;
@@ -89,8 +92,9 @@ public partial class Settings
                     if (k == "enabled") s.Overlay = Flag(v); else if (k == "always") s.OverlayAlways = Flag(v); else if (k == "muted") s.Muted = Flag(v);
                     break;
                 case "blink":
-                    if (k == "enabled") s.BlinkEnabled = Flag(v); else if (k == "icons_dir") s.IconsDir = v; else s.Blink[k] = v;
+                    if (k == "enabled") s.BlinkEnabled = Flag(v); else if (k == "icons_dir") s.IconsDir = v; else if (k == "cycles") s.BlinkCycles = Int(v, 0, 0, 50); else s.Blink[k] = v;
                     break;
+                case "windows": s.Windows[k] = v; break;
                 case "overlay_params": if (v != "") s.OverlayParams[k] = v; break;
                 case "commands": s.Commands[k] = v; break;
                 case "recent": if (DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) s.Recent[Unesc(k)] = d; break;

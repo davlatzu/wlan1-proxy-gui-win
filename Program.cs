@@ -45,7 +45,11 @@ class Tray : ApplicationContext, IHost
         timer.Tick += async (_, _) => { if (gate.CurrentCount > 0) await Refresh(); };
         timer.Start();
         recheck.Tick += async (_, _) => { recheck.Stop(); if (gate.CurrentCount > 0) await Refresh(); };
-        blinkTimer.Tick += (_, _) => { blinkPhaseA = !blinkPhaseA; icon.Icon = blinkPhaseA ? blinkA : blinkB; blinkTimer.Interval = blinkPhaseA ? blinkMsA : blinkMsB; };
+        blinkTimer.Tick += (_, _) =>
+        {
+            if (!blinkPhaseA && cfg.BlinkCycles > 0 && ++blinkCount >= cfg.BlinkCycles) { blinkTimer.Stop(); icon.Icon = blinkA; return; }
+            blinkPhaseA = !blinkPhaseA; icon.Icon = blinkPhaseA ? blinkA : blinkB; blinkTimer.Interval = blinkPhaseA ? blinkMsA : blinkMsB;
+        };
         if (cfg.LoadNote != null) icon.ShowBalloonTip(10000, "wlan1 — настройки", cfg.LoadNote, ToolTipIcon.Warning);
         // команда из CMD изменила состояние — обновиться сразу
         var ui = new Control(); _ = ui.Handle;
@@ -100,6 +104,7 @@ class Tray : ApplicationContext, IHost
         Sub("Недавние сети", cfg.Recent.Where(r => r.Value > limit && saved.ContainsKey(r.Key)).OrderByDescending(r => r.Value).Select(r => r.Key));
         Sub("Сохранённые сети", saved.Keys.OrderBy(k => k));
         m.Items.Add("Сканировать эфир…", null, (_, _) => OpenScan());
+        m.Items.Add("Проверить сохранённые сети…", null, async (_, _) => await CheckSaved());
         var notes = new ToolStripMenuItem("Оверлейные уведомления") { Checked = !cfg.Muted };
         notes.Click += (_, _) => { cfg.Muted = notes.Checked; cfg.Save(); if (cfg.Muted) try { overlay?.Kill(); } catch { } };
         m.Items.Add(notes);
@@ -179,6 +184,9 @@ class Tray : ApplicationContext, IHost
         }
         finally { gate.Release(); }
         UpdateToggle();
+        if (cfg.KeepNet && state == Color.Gold && DateTime.Now - lastKeep > TimeSpan.FromMinutes(5)
+            && values.GetValueOrDefault("last_net", "") is { Length: > 0 } keep && System.Text.RegularExpressions.Regex.IsMatch(keep, "^[A-Za-z0-9._-]+$"))
+        { lastKeep = DateTime.Now; _ = Command("on " + keep); }
         if (main is { Visible: true, IsDisposed: false }) _ = main.Reload();
         // оверлей: по кнопке, при смене состояния или сети, либо при каждом опросе
         if (show || cfg.OverlayAlways || before != (state, Head(details)))
@@ -278,6 +286,9 @@ class Tray : ApplicationContext, IHost
     List<NetRow> netCache;
     public string LastScanInfo { get; private set; } = "";
     int softFails, hardFails;
+    bool namesSupported;
+    DateTime lastKeep = DateTime.MinValue;
+    int blinkCount;
     readonly System.Windows.Forms.Timer recheck = new() { Interval = 3000 };
     readonly System.Windows.Forms.Timer blinkTimer = new();
     Icon blinkA, blinkB; int blinkMsA, blinkMsB; bool blinkPhaseA, blinking;
@@ -295,7 +306,7 @@ class Tray : ApplicationContext, IHost
     {
         var (from, to) = BlinkColors(kind, current); var ms = cfg.BlinkMs(kind);
         blinkMsA = a ?? ms.A; blinkMsB = b ?? ms.B; blinkA = Colored(from); blinkB = Colored(to);
-        blinking = true; blinkPhaseA = true; icon.Icon = blinkA; blinkTimer.Interval = blinkMsA; blinkTimer.Start();
+        blinking = true; blinkPhaseA = true; blinkCount = 0; icon.Icon = blinkA; blinkTimer.Interval = blinkMsA; blinkTimer.Start();
     }
     void StopBlink() { if (!blinking) return; blinkTimer.Stop(); blinking = false; icon.Icon = Colored(state); }
     public async void PreviewBlink(string kind, int a, int b)
@@ -350,8 +361,92 @@ class Tray : ApplicationContext, IHost
         if (lastInfo == null) await Refresh();
         if (lastInfo == null) throw new Exception("Роутер недоступен");
         await gate.WaitAsync();
-        try { var (ports, log, meta) = await NetData.Load(router); return netCache = NetData.Networks(lastInfo, cfg, ports, log, meta); }
+        try { var (ports, log, meta, namesOk) = await NetData.Load(router); namesSupported = namesOk; return netCache = NetData.Networks(lastInfo, cfg, ports, log, meta); }
         finally { gate.Release(); }
+    }
+
+    public string LoadWindow(string key) => cfg.Windows.GetValueOrDefault(key);
+    public void SaveWindow(string key, string value) { cfg.Windows[key] = value; try { cfg.Save(); } catch { } }
+
+    public async Task SetTrust(string profile, bool trusted)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(profile, "^[A-Za-z0-9._-]+$")) { MessageBox.Show("Недопустимое имя профиля"); return; }
+        await Quiet($"wlan1 {(trusted ? "trust" : "untrust")} {profile} </dev/null >/dev/null 2>&1", $"{profile}: {(trusted ? "доверенная — настоящие MAC и имя" : "обычная — маскировка")} (со следующего подключения)");
+        await WarmNets();
+        OpChanged?.Invoke(CurrentOp);
+        if (main is { Visible: true, IsDisposed: false }) _ = main.Reload();
+    }
+
+    public async Task SetName(NetRow r)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(r.Profile, "^[A-Za-z0-9._-]+$")) { MessageBox.Show("Недопустимое имя профиля"); return; }
+        if (!namesSupported)
+        {
+            if (MessageBox.Show("Скрипт wlan1 выбирает имя для DHCP только случайно из names.txt.\n\nЧтобы имя можно было задавать для сети (одинаково из SSH и из этой программы), в /usr/lib/wlan1-lib.sh на роутере нужно изменить одну строку: имя берётся из файла «<сеть>-name.txt» рядом с файлами доверия. Резервная копия: /usr/lib/wlan1-lib.sh.bak-gui. После обновления скрипта через install.sh правку придётся повторить.\n\nВнести правку?",
+                "Имя для сети", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            string res;
+            await gate.WaitAsync();
+            try { res = await router.Run(Core.PatchNameScript, 30); } catch (Exception e) { res = e.Message; } finally { gate.Release(); }
+            if (!res.Contains("patched")) { MessageBox.Show("Не удалось внести правку: " + res); return; }
+            namesSupported = true;
+        }
+        var name = Dialogs.Prompt($"Имя устройства для сети «{r.Ssid}»", "Имя в DHCP для этой сети (только A–Z, a–z, 0–9 и дефис, до 30 символов). Пусто — случайное из names.txt. Для доверенных сетей используется настоящее имя.", r.Name);
+        if (name == null) return;
+        if (name != "" && !System.Text.RegularExpressions.Regex.IsMatch(name, "^[A-Za-z0-9-]{1,30}$")) { MessageBox.Show("Допустимы только A–Z, a–z, 0–9 и дефис, до 30 символов"); return; }
+        await Quiet(Core.SyncDirVar + (name == "" ? $"rm -f \"$d/{r.Profile}-name.txt\"" : $"printf '%s\\n' '{name}' > \"$d/{r.Profile}-name.txt\""),
+            name == "" ? $"{r.Ssid}: имя случайное" : $"{r.Ssid}: имя {name} (со следующего подключения)");
+        await WarmNets();
+        if (main is { Visible: true, IsDisposed: false }) _ = main.Reload();
+    }
+
+    public async Task<string> LoadNames()
+    {
+        await gate.WaitAsync();
+        try { return await router.Run(Core.SyncDirVar + "cat \"$d/names.txt\" 2>/dev/null"); }
+        finally { gate.Release(); }
+    }
+
+    public async Task SaveNames(string text)
+    {
+        var lines = text.Replace("\r", "").Split('\n');
+        var bad = lines.Select((l, i) => (l, n: i + 1)).Where(x => x.l.Trim() != "" && !x.l.TrimStart().StartsWith('#')
+            && !System.Text.RegularExpressions.Regex.IsMatch(x.l.Trim().Split(' ', '\t')[0], "^[A-Za-z0-9-]{1,30}$")).Select(x => x.n).ToList();
+        if (bad.Count > 0 || lines.Any(l => l.Trim() == "WLAN1_NAMES_END")) { MessageBox.Show("Недопустимые имена в строках: " + string.Join(", ", bad.Take(10)) + "\nДопустимы A–Z, a–z, 0–9 и дефис, до 30 символов."); return; }
+        await Quiet(Core.SyncDirVar + $"[ -f \"$d/names.txt\" ] && cp -f \"$d/names.txt\" \"$d/names.txt.bak\"; cat > \"$d/names.txt.tmp\" <<'WLAN1_NAMES_END'\n{string.Join("\n", lines).TrimEnd()}\nWLAN1_NAMES_END\nmv -f \"$d/names.txt.tmp\" \"$d/names.txt\"",
+            "Список имён сохранён на роутере (копия names.txt.bak)");
+    }
+
+    // Сохранённые сети: видны ли в эфире и с каким качеством сигнала
+    public async Task CheckSaved()
+    {
+        SetOp(true, "Проверка сохранённых сетей: сканирование эфира…");
+        List<string[]> nets;
+        try { nets = await Scan(); }
+        catch (Exception e) { SetOp(false, e.Message, true, e.ToString()); return; }
+        List<NetRow> rows;
+        try { rows = await LoadNets(); } catch (Exception e) { SetOp(false, e.Message, true, e.ToString()); return; }
+        var hidden = (lastInfo?.Values.GetValueOrDefault("hidden") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var table = new List<(int Rank, string[] Row)>();
+        foreach (var r in rows)
+        {
+            var hex = Hex(r.Ssid);
+            var n = nets.FirstOrDefault(x => x[6].Trim().ToLowerInvariant() == hex);
+            var seen = cfg.Seen.GetValueOrDefault(hex);
+            string status, quality = "—"; int rank;
+            if (n != null)
+            {
+                int sig = int.TryParse(n[1], out var sg) ? sg : -100;
+                quality = sig >= -67 ? "хороший" : sig >= -75 ? "средний" : sig >= -82 ? "слабый" : "очень слабый";
+                status = sig >= -75 ? "✓ видна" : "⚠ видна, сигнал слабый"; rank = sig >= -75 ? 3 : 1;
+            }
+            else if (hidden.Contains(r.Profile)) { status = "• скрытая сеть: в эфире не видна (это нормально)"; rank = 2; }
+            else { status = seen != null ? $"✗ не видна (последний раз {ScanForm.Ago(seen.Last)})" : "✗ не обнаруживалась ни разу"; rank = 0; }
+            table.Add((rank, new[] { r.Ssid, status, n?[1] ?? "—", quality, n?[3] ?? "—", n?[5] ?? "—", r.Trusted == true ? "доверенная" : "нет", r.Last?.ToString("dd.MM.yyyy HH:mm") ?? "—" }));
+        }
+        SetOp(false, $"✓ Проверено сохранённых сетей: {rows.Count}");
+        new TableForm($"Проверка сохранённых сетей ({rows.Count}); хороший сигнал ≥ −67 dBm, слабый < −75 dBm",
+            new[] { "Сеть", "Состояние", "dBm", "Качество", "Канал", "Защита", "Доверие", "Последнее подключение" },
+            table.OrderBy(t => t.Rank).Select(t => t.Row).ToList()).Show();
     }
 
     string HexOfNet(string net) => saved.TryGetValue(net, out var v) ? Hex(Core.SsidFromHex(v.Trim('"'))) : Hex(net);

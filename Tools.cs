@@ -89,3 +89,36 @@ class StatusBar : Control
     }
     protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }
 }
+
+static class Dialogs
+{
+    public static string Prompt(string title, string label, string initial)
+    {
+        using var f = new Form { Text = title, Width = 460, Height = 170, StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false };
+        var box = new TextBox { Left = 14, Top = 56, Width = 415, Text = initial };
+        var ok = new Button { Text = "OK", Left = 14, Top = 92, Width = 90, DialogResult = DialogResult.OK };
+        f.Controls.AddRange(new Control[] { new Label { Text = label, Left = 14, Top = 8, Width = 420, Height = 44 }, box, ok });
+        f.AcceptButton = ok;
+        return f.ShowDialog() == DialogResult.OK ? box.Text.Trim() : null;
+    }
+}
+
+// Запоминает размер и положение окна в настройках (ключ: main, scan)
+static class WinPos
+{
+    public static void Track(Form f, IHost host, string key)
+    {
+        var v = host.LoadWindow(key)?.Split(',');
+        if (v is { Length: 5 } && int.TryParse(v[0], out var x) && int.TryParse(v[1], out var y) && int.TryParse(v[2], out var w) && int.TryParse(v[3], out var h) && w >= 300 && h >= 200)
+        {
+            var r = new Rectangle(x, y, w, h);
+            if (Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(r))) { f.StartPosition = FormStartPosition.Manual; f.Bounds = r; }
+            if (v[4] == "1") f.WindowState = FormWindowState.Maximized;
+        }
+        f.FormClosing += (_, _) =>
+        {
+            var b = f.WindowState == FormWindowState.Normal ? f.Bounds : f.RestoreBounds;
+            host.SaveWindow(key, $"{b.X},{b.Y},{b.Width},{b.Height},{(f.WindowState == FormWindowState.Maximized ? 1 : 0)}");
+        };
+    }
+}

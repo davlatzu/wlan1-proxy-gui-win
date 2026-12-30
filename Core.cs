@@ -8,6 +8,15 @@ static class Core
 {
     public const string CancelTimer = "kill $(cat /tmp/wlan1-gui.timer.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/wlan1-gui.timer.pid /tmp/wlan1-gui.timer.end; ";
     public static string SetTimer(int sec) => CancelTimer + $"nohup sh -c 'sleep {sec}; wlan1 off </dev/null >/dev/null 2>&1; rm -f /tmp/wlan1-gui.timer.pid /tmp/wlan1-gui.timer.end' >/dev/null 2>&1 & echo $! > /tmp/wlan1-gui.timer.pid; echo $(( $(date +%s) + {sec} )) > /tmp/wlan1-gui.timer.end";
+    public const string SyncDirVar = """d=$(grep -m1 '^SYNC_DIR=' /usr/lib/wlan1-lib.sh | cut -d= -f2- | sed 's/[[:space:]]*#.*//' | tr -d "\"'"); """;
+    // поддержка имени для сети: одна правка в lib; имя берётся из файла <сеть>-name.txt рядом с файлами доверия
+    public const string PatchNameScript = """
+        f=/usr/lib/wlan1-lib.sh
+        grep -qF -- '-name.txt' "$f" && { echo patched; exit 0; }
+        [ -f "$f.bak-gui" ] || cp "$f" "$f.bak-gui"
+        sed -i 's#HN=$(pick_hostname); VEND="$DHCP_VENDOR"; MODE="маскировка"#HN=$(head -n1 "$SYNC_DIR/$1-name.txt" 2>/dev/null | tr -d "\\r" | tr -cd "A-Za-z0-9-" | cut -c1-30); [ -n "$HN" ] || HN=$(pick_hostname); VEND="$DHCP_VENDOR"; MODE="маскировка"#' "$f"
+        grep -qF -- '-name.txt' "$f" && echo patched || echo failed
+        """;
     public const string DisconnectKeepUp = "wlan1 off </dev/null >/dev/null 2>&1; ip link set wlan1 up";
     public static readonly (string Title, string Cmd)[] CheckSteps =
     {
@@ -30,6 +39,7 @@ static class Core
         echo "listen=$(netstat -tlnp 2>/dev/null | awk '/3proxy/{print $4}' | tr '\n' ' ')"
         echo "up=$(ip link show wlan1 2>/dev/null | grep -qE '<[^>]*[,<]UP[,>]' && echo 1)"
         echo "timer=$(cat /tmp/wlan1-gui.timer.end 2>/dev/null)"; echo "now=$(date +%s)"
+        echo "hidden=$(for f in /etc/wlan1/*.conf; do [ -f "$f" ] && grep -q 'scan_ssid=1' "$f" && printf '%s,' "$(basename "$f" .conf)"; done)"
         echo "signal=$(echo "$l" | sed -n 's/^[[:space:]]*signal: //p')"
         echo "ip=$(ip -4 -o addr show dev wlan1 2>/dev/null | awk '{print $4}' | head -n1)"
         kill -0 "$(cat /var/run/wlan1-wpa.pid 2>/dev/null)" 2>/dev/null && echo on=1
@@ -64,7 +74,7 @@ static class Core
         var saved = v.Where(p => p.Key.StartsWith("p:")).ToDictionary(p => p.Key[2..], p => p.Value);
         var ext = Regex.IsMatch(Get("extip"), @"^[0-9.]{7,15}$") ? Get("extip") : "не определён";
         var proxies = Proxies(Get("listen"));
-        var values = new Dictionary<string, string> { ["ssid"] = Get("ssid"), ["signal"] = Get("signal"), ["ip"] = Get("ip"), ["extip"] = ext, ["router"] = router.Address, ["proxy"] = proxies };
+        var values = new Dictionary<string, string> { ["ssid"] = Get("ssid"), ["signal"] = Get("signal"), ["ip"] = Get("ip"), ["extip"] = ext, ["router"] = router.Address, ["proxy"] = proxies, ["last_net"] = Get("net"), ["hidden"] = Get("hidden") };
         var state = Color.Gray; string text;
         if (Get("missing") == "1") { state = Color.Red; text = "На роутере не найден wlan1"; }
         else if (Get("on") != "1") text = $"{(Get("up") == "1" ? "wlan1 отключён от сети (интерфейс поднят)" : "wlan1 выключен")}\nРоутер: {router.Address}";
@@ -165,7 +175,7 @@ static class Core
     }
 }
 
-public record NetRow(string Profile, string Ssid, string Port, string Signal, DateTime? Last, bool Active, bool? Trusted, string Identity);
+public record NetRow(string Profile, string Ssid, string Port, string Signal, DateTime? Last, bool Active, bool? Trusted, string Identity, string Name);
 public record Op(bool Busy, string Text, bool Error, string Details);
 public record HistRow(DateTime? Time, string Raw, string Net, string Signal, string Ip, string Event);
 
@@ -178,6 +188,13 @@ public interface IHost
     void OpenScan();
     void OpenSpeed();
     string LastScanInfo { get; }
+    Task SetTrust(string profile, bool trusted);
+    Task SetName(NetRow row);
+    Task CheckSaved();
+    Task<string> LoadNames();
+    Task SaveNames(string text);
+    string LoadWindow(string key);
+    void SaveWindow(string key, string value);
     void PreviewBlink(string kind, int a, int b);
     event Action<Op> OpChanged;
     Op CurrentOp { get; }
@@ -204,16 +221,18 @@ static class NetData
           [ -f "$f" ] || continue
           b=$(basename "$f" .txt)
           case "$b" in *-not_trusted) n=${b%-not_trusted}; t=no;; *) n=${b%-trusted}; t=yes;; esac
-          echo "$n|$t|$(sed -n 's/^Личность в сети:[[:space:]]*//p' "$f" | head -n1)"
+          echo "$n|$t|$(head -n1 "$d/$n-name.txt" 2>/dev/null | tr -d '\r')|$(sed -n 's/^Личность в сети:[[:space:]]*//p' "$f" | head -n1)"
         done
+        grep -qF -- '-name.txt' /usr/lib/wlan1-lib.sh 2>/dev/null && echo '#names_ok'
         """;
 
-    public static async Task<(Dictionary<string, string> Ports, List<HistRow> Log, Dictionary<string, (bool Trusted, string Identity)> Meta)> Load(Router router)
+    public static async Task<(Dictionary<string, string> Ports, List<HistRow> Log, Dictionary<string, (bool Trusted, string Identity, string Name)> Meta, bool NamesOk)> Load(Router router)
     {
-        var ports = new Dictionary<string, string>(); var log = new List<HistRow>(); var meta = new Dictionary<string, (bool, string)>(); var section = "";
+        var ports = new Dictionary<string, string>(); var log = new List<HistRow>(); var meta = new Dictionary<string, (bool, string, string)>(); var section = ""; bool namesOk = false;
         foreach (var raw in (await router.Run(Script)).Split('\n'))
         {
             var line = raw.TrimEnd('\r');
+            if (line == "#names_ok") { namesOk = true; continue; }
             if (line is "#ports" or "#log" or "#nets") { section = line; continue; }
             if (section == "#ports")
             {
@@ -222,8 +241,8 @@ static class NetData
             }
             else if (section == "#nets")
             {
-                var f = line.Split('|', 3);
-                if (f.Length == 3) meta[f[0]] = (f[1] == "yes", f[2].Trim());
+                var f = line.Split('|', 4);
+                if (f.Length == 4) meta[f[0]] = (f[1] == "yes", f[3].Trim(), f[2].Trim());
             }
             else if (section == "#log")
             {
@@ -233,13 +252,13 @@ static class NetData
                 log.Add(new HistRow(t, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value, m.Groups[5].Value));
             }
         }
-        return (ports, log, meta);
+        return (ports, log, meta, namesOk);
     }
 
     static string SsidOf(string value) =>
         Regex.IsMatch(value, "^([0-9a-fA-F]{2})+$") ? Encoding.UTF8.GetString(Convert.FromHexString(value)) : value.Trim('"');
 
-    public static List<NetRow> Networks(Info s, Settings cfg, Dictionary<string, string> ports, List<HistRow> log, Dictionary<string, (bool Trusted, string Identity)> meta) =>
+    public static List<NetRow> Networks(Info s, Settings cfg, Dictionary<string, string> ports, List<HistRow> log, Dictionary<string, (bool Trusted, string Identity, string Name)> meta) =>
         s.Saved.Select(p =>
         {
             var ssid = SsidOf(p.Value);
@@ -248,6 +267,6 @@ static class NetData
             var scan = cfg.ScanCache.FirstOrDefault(n => n[6].Trim().Equals(hex, StringComparison.OrdinalIgnoreCase));
             var signal = p.Key == s.Net ? s.Values.GetValueOrDefault("signal_dbm", "") : scan?[1] ?? "";
             return new NetRow(p.Key, ssid, ports.GetValueOrDefault(ssid, ""), signal, times.Count > 0 ? times.Max() : null, p.Key == s.Net,
-                meta.TryGetValue(p.Key, out var m) ? m.Trusted : null, meta.TryGetValue(p.Key, out var m2) ? m2.Identity : "");
+                meta.TryGetValue(p.Key, out var m) ? m.Trusted : null, meta.TryGetValue(p.Key, out var m2) ? m2.Identity : "", meta.TryGetValue(p.Key, out var m3) ? m3.Name : "");
         }).OrderByDescending(r => r.Active).ThenByDescending(r => r.Last ?? DateTime.MinValue).ThenBy(r => r.Ssid).ToList();
 }

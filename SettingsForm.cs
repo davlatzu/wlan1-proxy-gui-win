@@ -91,7 +91,7 @@ class SettingsForm : Form
         // ---- первая вкладка: список сетей
         var tabNets = new TabPage("Сети"); tabs.TabPages.Add(tabNets);
         var table = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, RowHeadersVisible = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
-        foreach (var (c, w) in new[] { ("", 25), ("Сеть", 150), ("Порт", 50), ("Сигнал", 50), ("Доверие", 80), ("Личность в сети (последняя)", 230), ("Последнее подключение", 120) })
+        foreach (var (c, w) in new[] { ("", 25), ("Сеть", 150), ("Порт", 50), ("Сигнал", 50), ("Доверие", 80), ("Имя в DHCP", 100), ("Личность в сети (последняя)", 210), ("Последнее подключение", 120) })
             table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = c, FillWeight = w, SortMode = DataGridViewColumnSortMode.NotSortable });
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4) };
         Button Btn(string t) { var b = new Button { Text = t, AutoSize = true }; bar.Controls.Add(b); return b; }
@@ -107,7 +107,7 @@ class SettingsForm : Form
             table.Rows.Clear();
             foreach (var r in rows)
             {
-                var i = table.Rows.Add(r.Active ? "✓" : "", r.Ssid, r.Port, r.Signal == "" ? "—" : r.Signal, r.Trusted == true ? "доверенная" : r.Trusted == false ? "нет" : "—", r.Identity is null or "" ? "—" : r.Identity, r.Last?.ToString("dd.MM.yyyy HH:mm") ?? "—");
+                var i = table.Rows.Add(r.Active ? "✓" : "", r.Ssid, r.Port, r.Signal == "" ? "—" : r.Signal, r.Trusted == true ? "доверенная" : r.Trusted == false ? "нет" : "—", r.Trusted == true ? "настоящее" : r.Name is null or "" ? "случайное" : r.Name, r.Identity is null or "" ? "—" : r.Identity, r.Last?.ToString("dd.MM.yyyy HH:mm") ?? "—");
                 table.Rows[i].Tag = r;
                 if (r.Active) { table.Rows[i].DefaultCellStyle.BackColor = Color.FromArgb(200, 240, 200); table.Rows[i].DefaultCellStyle.Font = new Font(table.Font, FontStyle.Bold); }
             }
@@ -115,6 +115,7 @@ class SettingsForm : Form
         };
         bReload.Click += async (_, _) => await reload();
         bScan.Click += (_, _) => host.OpenScan();
+        bCheck.Click += async (_, _) => await host.CheckSaved();
         bHist.Click += async (_, _) => await ShowHistory(null);
         table.CellDoubleClick += async (_, e) =>
         {
@@ -140,11 +141,14 @@ class SettingsForm : Form
                 menu.Items.Add("Отключиться от сети (wlan1 остаётся включён)", null, async (_, _) => await host.Disconnect());
                 menu.Items.Add("Выключить wlan1 (интерфейс опускается)", null, async (_, _) => await host.PowerOff());
             }
+            menu.Items.Add(r.Trusted == true ? "Убрать из доверенных (маскировка)" : "Сделать доверенной (настоящие MAC и имя)", null, async (_, _) => await host.SetTrust(r.Profile, r.Trusted != true));
+            menu.Items.Add("Имя устройства для этой сети…", null, async (_, _) => await host.SetName(r));
             menu.Items.Add("История подключений…", null, async (_, _) => await ShowHistory(r));
             menu.Items.Add("История обнаружения…", null, async (_, _) => await host.ShowDiscovery(r.Ssid, Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(r.Ssid)).ToLowerInvariant()));
         };
         tabs.SelectedIndexChanged += async (_, _) => { if (tabs.SelectedIndex == 0) await reload(); };
         Shown += async (_, _) => await reload();
+        WinPos.Track(this, host, "main");
 
         var main = Page("Подключение");
         var user = Add(main, "Логин", new TextBox { Text = cfg.User });
@@ -155,6 +159,7 @@ class SettingsForm : Form
         var days = Num(main, "Помнить недавние сети, дней", cfg.RecentDays, 1, 365);
         var failConfirm = Num(main, "Подтверждать пропажу интернета, проверок подряд (по умолчанию 2; повтор через 3 с, чтобы одиночный сбой не мигал)", cfg.FailConfirm, 1, 5);
         var scanSecs = Num(main, "Время сканирования эфира, секунд (по умолчанию 10; скрипт доводит начатый проход до конца, фактически дольше)", cfg.ScanSeconds, 3, 120);
+        var keepNet = Add(main, "", new CheckBox { Text = "Держать сеть: при подтверждённой пропаже интернета переподключаться автоматически (не чаще раза в 5 минут)", Checked = cfg.KeepNet, AutoSize = true });
         var seenDays = Num(main, "Хранить ранее обнаруженные сети, дней (по умолчанию 30)", cfg.SeenDays, 1, 365);
 
         var showAtStart = Add(main, "", new CheckBox { Text = "Открывать это окно при запуске программы", Checked = cfg.ShowWindow });
@@ -297,9 +302,20 @@ class SettingsForm : Form
             row.Controls.AddRange(new Control[] { na, nb, preview });
             bl.Controls.Add(row); blinkBoxes[key] = (na, nb);
         }
+        var cycles = Num(bl, "Количество морганий (0 — моргать, пока идёт операция)", cfg.BlinkCycles, 0, 50);
         var iconsDir = Add(bl, "Папка с иконками (пусто = папка icons рядом с программой). Имена файлов: ok.png, noinet.png, off.png, error.png", new TextBox { Text = cfg.IconsDir });
         var browse = Add(bl, "", new Button { Text = "Выбрать папку…", Height = 28 });
         browse.Click += (_, _) => { using var d = new FolderBrowserDialog(); if (d.ShowDialog() == DialogResult.OK) iconsDir.Text = d.SelectedPath; };
+
+        var nm = Page("Имена на роутере");
+        Add(nm, "", new Label { AutoSize = true, Text = "Случайные имена для недоверенных сетей — файл names.txt на роутере (один и тот же из SSH и из этой программы).\nОдно имя в строке: A–Z, a–z, 0–9 и дефис, до 30 символов; строки с # — комментарии.\nИмя для конкретной сети задаётся правым кликом в списке сетей." });
+        var namesBox = Add(nm, "", new TextBox { Multiline = true, Height = 280, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 10) });
+        var nBar = new FlowLayoutPanel { AutoSize = true };
+        var nLoad = new Button { Text = "Загрузить с роутера", AutoSize = true }; var nSave = new Button { Text = "Сохранить на роутер", AutoSize = true };
+        nBar.Controls.AddRange(new Control[] { nLoad, nSave }); nm.Controls.Add(nBar);
+        nLoad.Click += async (_, _) => { try { namesBox.Text = (await host.LoadNames()).Replace("\r", "").Replace("\n", Environment.NewLine); } catch (Exception e) { MessageBox.Show(e.Message); } };
+        nSave.Click += async (_, _) => await host.SaveNames(namesBox.Text);
+        tabs.SelectedIndexChanged += (_, _) => { if (tabs.SelectedTab == nm.Parent && namesBox.Text == "") nLoad.PerformClick(); };
 
         var cmd = Page("Команды");
         Add(cmd, "", new Label { AutoSize = true, Text = "Команда CMD для каждого состояния (пусто = ничего).\nПодстановки: {state} {ssid} {signal} {ip} {extip} {router} {proxy} {text}" });
@@ -326,8 +342,8 @@ class SettingsForm : Form
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         save.Click += async (_, _) =>
         {
-            cfg.ShowWindow = showAtStart.Checked; cfg.ScanSeconds = (int)scanSecs.Value; cfg.FailConfirm = (int)failConfirm.Value; cfg.SeenDays = (int)seenDays.Value; cfg.SpeedProxy = speedProxy.Text.Trim();
-            cfg.BlinkEnabled = blinkOn.Checked; cfg.IconsDir = iconsDir.Text.Trim();
+            cfg.ShowWindow = showAtStart.Checked; cfg.ScanSeconds = (int)scanSecs.Value; cfg.FailConfirm = (int)failConfirm.Value; cfg.KeepNet = keepNet.Checked; cfg.SeenDays = (int)seenDays.Value; cfg.SpeedProxy = speedProxy.Text.Trim();
+            cfg.BlinkEnabled = blinkOn.Checked; cfg.BlinkCycles = (int)cycles.Value; cfg.IconsDir = iconsDir.Text.Trim();
             cfg.Blink = blinkBoxes.ToDictionary(b => b.Key, b => $"{(int)b.Value.A.Value},{(int)b.Value.B.Value}");
             cfg.User = user.Text; cfg.Password = pass.Text; cfg.Addresses = addr.Text;
             cfg.PollSeconds = (int)poll.Value; cfg.RecentDays = (int)days.Value;
