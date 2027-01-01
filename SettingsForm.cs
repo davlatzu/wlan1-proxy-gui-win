@@ -95,7 +95,7 @@ class SettingsForm : Form
             table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = c, FillWeight = w, SortMode = DataGridViewColumnSortMode.NotSortable });
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4) };
         Button Btn(string t) { var b = new Button { Text = t, AutoSize = true }; bar.Controls.Add(b); return b; }
-        var bReload = Btn("Обновить"); var bScan = Btn("Сканировать эфир…"); var bHist = Btn("Вся история…");
+        var bReload = Btn("Обновить"); var bScan = Btn("Сканировать эфир…"); var bHist = Btn("Вся история…"); var bCheck = Btn("Проверить сохранённые");
         tabNets.Controls.Add(table); tabNets.Controls.Add(bar);
 
         async Task ShowHistory(NetRow r) => await host.ShowConnections(r?.Ssid, r?.Profile);
